@@ -10,17 +10,19 @@ import {
   X,
   ArrowRight,
   ShieldAlert,
-  Sparkles,
   CheckCircle2,
-  Clock,
   Eye,
   EyeOff,
+  Loader2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   getSuperAdminBruteForceStatus,
-  SESSION_CONFIG,
   getRememberedCredentials,
+  hasConfiguredSuperAdminCredential,
+  claimInitialSuperAdminCredential,
+  MIN_SUPER_ADMIN_PASSWORD_LENGTH,
+  SUPER_ADMIN_EMAIL,
 } from '../lib/sessionSecurity';
 
 interface SuperAdminSecurityGateModalProps {
@@ -34,22 +36,47 @@ export const SuperAdminSecurityGateModal: React.FC<SuperAdminSecurityGateModalPr
   onClose,
   onSuccess,
 }) => {
-  const { signInSuperAdmin, session, user, loading } = useAuth();
+  const { signInSuperAdmin, signInSuperAdminWithGoogle, loading } = useAuth();
 
   const [masterCredential, setMasterCredential] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(() => getRememberedCredentials().isEnabled);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [checkingConfig, setCheckingConfig] = useState(false);
+  const [hasCustomPassword, setHasCustomPassword] = useState<boolean | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
   const [bfStatus, setBfStatus] = useState(getSuperAdminBruteForceStatus());
 
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
+    setAuthError(null);
+    setAuthSuccess(null);
+    setMasterCredential('');
+    setSetupPassword('');
+    setSetupConfirmPassword('');
+    setCheckingConfig(true);
+    hasConfiguredSuperAdminCredential()
+      .then((configured) => {
+        if (active) setHasCustomPassword(configured);
+      })
+      .catch(() => {
+        if (active) setHasCustomPassword(true);
+      })
+      .finally(() => {
+        if (active) setCheckingConfig(false);
+      });
+
     const interval = setInterval(() => {
       setBfStatus(getSuperAdminBruteForceStatus());
     }, 1000);
-    return () => clearInterval(interval);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -67,7 +94,7 @@ export const SuperAdminSecurityGateModal: React.FC<SuperAdminSecurityGateModalPr
 
     const trimmed = masterCredential.trim();
     if (!trimmed) {
-      setAuthError('Please enter Super Admin Master Password or PIN.');
+      setAuthError('Please enter your saved Super Admin Master Password.');
       return;
     }
 
@@ -87,7 +114,46 @@ export const SuperAdminSecurityGateModal: React.FC<SuperAdminSecurityGateModalPr
     }
   };
 
-  const handleQuickMasterAuth = async () => {
+  const handleInitialSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthSuccess(null);
+
+    const trimmed = setupPassword.trim();
+    if (trimmed.length < MIN_SUPER_ADMIN_PASSWORD_LENGTH) {
+      setAuthError(`Password must be at least ${MIN_SUPER_ADMIN_PASSWORD_LENGTH} characters long.`);
+      return;
+    }
+    if (trimmed !== setupConfirmPassword.trim()) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+
+    setIsAuthenticating(true);
+    try {
+      const claimResult = await claimInitialSuperAdminCredential(trimmed);
+      if (!claimResult.success) {
+        setAuthError(claimResult.error || 'Could not configure Super Admin password.');
+        const configured = await hasConfiguredSuperAdminCredential();
+        setHasCustomPassword(configured);
+        return;
+      }
+
+      setHasCustomPassword(true);
+      await signInSuperAdmin(trimmed, rememberMe);
+      setAuthSuccess('Custom Super Admin password saved. Entering Console...');
+      setTimeout(() => {
+        onClose();
+        if (onSuccess) onSuccess();
+      }, 500);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Failed to complete first-time password setup.');
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const handleGoogleMasterAuth = async () => {
     setAuthError(null);
     setAuthSuccess(null);
 
@@ -97,24 +163,16 @@ export const SuperAdminSecurityGateModal: React.FC<SuperAdminSecurityGateModalPr
       return;
     }
 
-    const isOwner = session?.email === 'nawarkuldeep@gmail.com' || (user as any)?.email === 'nawarkuldeep@gmail.com';
-    const credToUse = masterCredential.trim();
-
-    if (!isOwner && !credToUse) {
-      setAuthError('Please enter your Super Admin Master Password or PIN below.');
-      return;
-    }
-
     setIsAuthenticating(true);
     try {
-      await signInSuperAdmin(credToUse || undefined, rememberMe);
-      setAuthSuccess('Master Access Verified! Entering Super Admin Console...');
+      await signInSuperAdminWithGoogle(rememberMe);
+      setAuthSuccess('Google identity verified. Entering Super Admin Console...');
       setTimeout(() => {
         onClose();
         if (onSuccess) onSuccess();
       }, 400);
     } catch (err: any) {
-      setAuthError(err?.message || 'Master access verification failed.');
+      setAuthError(err?.message || 'Google authentication failed.');
       setBfStatus(getSuperAdminBruteForceStatus());
     } finally {
       setIsAuthenticating(false);
@@ -162,7 +220,7 @@ export const SuperAdminSecurityGateModal: React.FC<SuperAdminSecurityGateModalPr
             </div>
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-200">Kuldeep Siraswar</div>
-              <div className="text-[11px] text-amber-400/90 font-mono truncate">nawarkuldeep@gmail.com</div>
+              <div className="text-[11px] text-amber-400/90 font-mono truncate">{SUPER_ADMIN_EMAIL}</div>
             </div>
           </div>
           <div className="text-right shrink-0">
@@ -205,24 +263,24 @@ export const SuperAdminSecurityGateModal: React.FC<SuperAdminSecurityGateModalPr
           </div>
         )}
 
-        {/* 1-Click Master PIN Quick Access Button */}
         <div className="space-y-3">
+          {/* Firebase Auth Google Sign-In */}
           <button
             type="button"
-            id="btn-sa-quick-verify"
+            id="btn-sa-google-verify"
             disabled={isAuthenticating || loading || bfStatus.isBruteForceLocked}
-            onClick={handleQuickMasterAuth}
+            onClick={handleGoogleMasterAuth}
             className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 transition cursor-pointer disabled:opacity-50 active:scale-[0.99]"
           >
             {isAuthenticating ? (
               <>
-                <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin"></div>
-                <span>Verifying Master Security Token...</span>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Verifying Identity...</span>
               </>
             ) : (
               <>
-                <Sparkles className="w-4 h-4" />
-                <span>Verify &amp; Enter Super Admin Console</span>
+                <Mail className="w-4 h-4" />
+                <span>Sign in with Google (Firebase Auth)</span>
                 <ArrowRight className="w-4 h-4 ml-auto" />
               </>
             )}
@@ -231,62 +289,147 @@ export const SuperAdminSecurityGateModal: React.FC<SuperAdminSecurityGateModalPr
           <div className="relative flex py-1 items-center">
             <div className="flex-grow border-t border-slate-800"></div>
             <span className="flex-shrink mx-3 text-[11px] text-slate-500 font-medium">
-              or verify with custom password / PIN
+              {hasCustomPassword === false ? 'or set your first custom password' : 'or sign in with saved password'}
             </span>
             <div className="flex-grow border-t border-slate-800"></div>
           </div>
 
-          {/* Master Password Form */}
-          <form onSubmit={handleSuperAdminSubmit} className="space-y-3.5 text-xs">
-            <div className="space-y-1.5">
-              <label className="block font-medium text-slate-300">
-                Master Security Password / Master PIN
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-3 pointer-events-none" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  id="input-sa-master-credential"
-                  value={masterCredential}
-                  onChange={(e) => setMasterCredential(e.target.value)}
-                  placeholder="Enter Master Password or PIN"
-                  disabled={bfStatus.isBruteForceLocked}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-10 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition font-mono text-xs disabled:opacity-50"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3.5 top-3 text-slate-500 hover:text-slate-300 cursor-pointer"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+          {checkingConfig ? (
+            <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              <span>Checking Super Admin credential status...</span>
+            </div>
+          ) : hasCustomPassword === false ? (
+            /* One-time First-Run Custom Password Setup */
+            <form onSubmit={handleInitialSetupSubmit} className="space-y-3 text-xs">
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px] leading-relaxed">
+                No custom Super Admin password is saved yet. Create a strong password (minimum {MIN_SUPER_ADMIN_PASSWORD_LENGTH} characters) to complete one-time setup.
               </div>
-            </div>
 
-            {/* Remember Me Option */}
-            <div className="flex items-center justify-between pt-1">
-              <label className="flex items-center gap-2 cursor-pointer select-none text-slate-300 text-xs">
-                <input
-                  type="checkbox"
-                  id="checkbox-sa-remember-me"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-amber-500 focus:ring-amber-500 cursor-pointer accent-amber-500"
-                />
-                <span>Remember session (30d)</span>
-              </label>
-            </div>
+              <div className="space-y-1.5">
+                <label className="block font-medium text-slate-300">New Master Password</label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-3 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={MIN_SUPER_ADMIN_PASSWORD_LENGTH}
+                    id="input-sa-setup-password"
+                    value={setupPassword}
+                    onChange={(e) => setSetupPassword(e.target.value)}
+                    placeholder={`At least ${MIN_SUPER_ADMIN_PASSWORD_LENGTH} characters`}
+                    disabled={bfStatus.isBruteForceLocked}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-10 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition font-mono text-xs disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3.5 top-3 text-slate-500 hover:text-slate-300 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
 
-            <button
-              type="submit"
-              disabled={isAuthenticating || loading || !masterCredential.trim() || bfStatus.isBruteForceLocked}
-              className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-semibold text-xs cursor-pointer transition disabled:opacity-50 flex items-center justify-center gap-2 mt-1"
-            >
-              <ShieldCheck className="w-4 h-4 text-amber-400" />
-              <span>Authenticate Credentials</span>
-            </button>
-          </form>
+              <div className="space-y-1.5">
+                <label className="block font-medium text-slate-300">Confirm Master Password</label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-3 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={MIN_SUPER_ADMIN_PASSWORD_LENGTH}
+                    id="input-sa-setup-confirm"
+                    value={setupConfirmPassword}
+                    onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your new password"
+                    disabled={bfStatus.isBruteForceLocked}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition font-mono text-xs disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <label className="flex items-center gap-2 cursor-pointer select-none text-slate-300 text-xs">
+                  <input
+                    type="checkbox"
+                    id="checkbox-sa-remember-me"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-amber-500 focus:ring-amber-500 cursor-pointer accent-amber-500"
+                  />
+                  <span>Remember session (30d)</span>
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={
+                  isAuthenticating ||
+                  loading ||
+                  setupPassword.trim().length < MIN_SUPER_ADMIN_PASSWORD_LENGTH ||
+                  !setupConfirmPassword.trim() ||
+                  bfStatus.isBruteForceLocked
+                }
+                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-amber-500/40 text-amber-300 font-semibold text-xs cursor-pointer transition disabled:opacity-50 flex items-center justify-center gap-2 mt-1"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-400" />
+                <span>Save Password &amp; Enter Console</span>
+              </button>
+            </form>
+          ) : (
+            /* Master Password Form */
+            <form onSubmit={handleSuperAdminSubmit} className="space-y-3.5 text-xs">
+              <div className="space-y-1.5">
+                <label className="block font-medium text-slate-300">
+                  Saved Master Password
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-3 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    id="input-sa-master-credential"
+                    value={masterCredential}
+                    onChange={(e) => setMasterCredential(e.target.value)}
+                    placeholder="Enter your custom Super Admin password"
+                    disabled={bfStatus.isBruteForceLocked}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-10 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 transition font-mono text-xs disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3.5 top-3 text-slate-500 hover:text-slate-300 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Remember Me Option */}
+              <div className="flex items-center justify-between pt-1">
+                <label className="flex items-center gap-2 cursor-pointer select-none text-slate-300 text-xs">
+                  <input
+                    type="checkbox"
+                    id="checkbox-sa-remember-me"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-amber-500 focus:ring-amber-500 cursor-pointer accent-amber-500"
+                  />
+                  <span>Remember session (30d)</span>
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isAuthenticating || loading || !masterCredential.trim() || bfStatus.isBruteForceLocked}
+                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-semibold text-xs cursor-pointer transition disabled:opacity-50 flex items-center justify-center gap-2 mt-1"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-400" />
+                <span>Authenticate Credentials</span>
+              </button>
+            </form>
+          )}
         </div>
 
         {/* Security Badges Footer */}

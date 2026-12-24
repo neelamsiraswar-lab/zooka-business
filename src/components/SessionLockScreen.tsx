@@ -1,11 +1,12 @@
 // src/components/SessionLockScreen.tsx
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, LogOut, ArrowRight, AlertTriangle, KeyRound } from 'lucide-react';
+import { Lock, LogOut, ArrowRight, AlertTriangle, KeyRound, Mail, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { UserRole, ROLE_CONFIG } from '../lib/permissions';
+import { SUPER_ADMIN_EMAIL } from '../lib/sessionSecurity';
 
 export const SessionLockScreen: React.FC = () => {
-  const { session, user, profile, unlockSession, logout } = useAuth();
+  const { session, user, profile, unlockSession, signInSuperAdminWithGoogle, logout } = useAuth();
   const [unlockInput, setUnlockInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isUnlocking, setIsUnlocking] = useState(false);
@@ -14,8 +15,10 @@ export const SessionLockScreen: React.FC = () => {
   const email = session?.email || user?.email || 'user@apex.local';
   const role: UserRole = (session?.role || profile?.role || 'accountant') as UserRole;
   const roleConfig = ROLE_CONFIG[role] || ROLE_CONFIG.accountant;
+  const isSuperAdminAccount =
+    role === 'super_admin' || email.toLowerCase().trim() === SUPER_ADMIN_EMAIL;
 
-  const handleUnlock = (e: React.FormEvent) => {
+  const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     const trimmed = unlockInput.trim();
@@ -26,12 +29,25 @@ export const SessionLockScreen: React.FC = () => {
 
     setIsUnlocking(true);
     try {
-      const success = unlockSession(trimmed);
+      const success = await unlockSession(trimmed);
       if (!success) {
         setError('Invalid credentials to resume session. Please try again.');
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to unlock session.');
+    } finally {
+      setIsUnlocking(false);
+    }
+  };
+
+  const handleGoogleUnlock = async () => {
+    setError(null);
+    setIsUnlocking(true);
+    try {
+      await signInSuperAdminWithGoogle(true);
+      await unlockSession('');
+    } catch (err: any) {
+      setError(err?.message || 'Google verification failed.');
     } finally {
       setIsUnlocking(false);
     }
@@ -115,10 +131,35 @@ export const SessionLockScreen: React.FC = () => {
             disabled={isUnlocking || !unlockInput.trim()}
             className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer transition shadow-lg shadow-emerald-500/20 active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2"
           >
-            <span>Resume Active Session</span>
-            <ArrowRight className="w-4 h-4" />
+            {isUnlocking ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <>
+                <span>Resume Active Session</span>
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
           </button>
         </form>
+
+        {isSuperAdminAccount && (
+          <div className="space-y-3">
+            <div className="relative flex items-center">
+              <div className="flex-grow border-t border-slate-800"></div>
+              <span className="flex-shrink mx-3 text-[10px] text-slate-500 uppercase tracking-wider">or</span>
+              <div className="flex-grow border-t border-slate-800"></div>
+            </div>
+            <button
+              type="button"
+              disabled={isUnlocking}
+              onClick={handleGoogleUnlock}
+              className="w-full py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-semibold text-xs cursor-pointer transition disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              <Mail className="w-4 h-4" />
+              <span>Unlock with Google (Firebase Auth)</span>
+            </button>
+          </div>
+        )}
 
         {/* Sign Out Option */}
         <div className="pt-3 border-t border-slate-800/80 flex items-center justify-center">

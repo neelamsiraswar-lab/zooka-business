@@ -227,6 +227,25 @@ function unsealSessionData(rawEnvelope: string): UserSessionData | null {
   return null;
 }
 
+export const SUPER_ADMIN_EMAIL = 'nawarkuldeep@gmail.com';
+
+export const MIN_SUPER_ADMIN_PASSWORD_LENGTH = 8;
+
+/**
+ * Constant-time string comparison to reduce timing leaks on hash checks
+ */
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * Computes SHA-256 hex digest using Web Crypto with CryptoJS fallback
+ */
 export async function computeSha256Hex(text: string): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     const encoder = new TextEncoder();
@@ -235,87 +254,130 @@ export async function computeSha256Hex(text: string): Promise<string> {
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  return '';
+  return CryptoJS.SHA256(text).toString(CryptoJS.enc.Hex);
 }
 
 /**
- * Recognized master default presets
+ * Generates a salted SHA-256 password hash formatted as `sha256$<saltHex>$<digestHex>`
  */
-export const DEFAULT_SUPER_ADMIN_PASSWORDS = [
-  'Zooka@2026',
-  'SuperAdmin@2026',
-  'Admin@123',
-  '123456',
-  'superadmin',
-  'admin',
-  'zooka',
-  '9820123456',
-];
+async function hashPasswordWithSalt(password: string): Promise<string> {
+  let saltHex = '';
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    saltHex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  } else {
+    saltHex = CryptoJS.lib.WordArray.random(16).toString(CryptoJS.enc.Hex);
+  }
+  const digest = await computeSha256Hex(`${saltHex}:${password}`);
+  return `sha256$${saltHex}$${digest}`;
+}
 
 /**
- * Validates Master Credentials dynamically against cloud-persisted security store
- * Supports cloud Firestore store, user profile, and master fallback keys.
+ * Verifies a candidate password against either a salted hash (`sha256$<salt>$<digest>`)
+ * or a legacy unsalted SHA-256 hex digest stored previously in Firestore.
+ */
+async function verifyPasswordAgainstHash(candidate: string, storedHash: string): Promise<boolean> {
+  if (!candidate || !storedHash) return false;
+  if (storedHash.startsWith('sha256$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return false;
+    const expected = await computeSha256Hex(`${parts[1]}:${candidate}`);
+    return constantTimeEqual(expected, parts[2]);
+  }
+  // Legacy unsalted SHA-256 hex compatibility for previously saved custom passwords
+  const legacyDigest = await computeSha256Hex(candidate);
+  return constantTimeEqual(legacyDigest, storedHash);
+}
+
+/**
+ * Checks whether a custom Super Admin credential has already been configured in Firestore.
+ */
+export async function hasConfiguredSuperAdminCredential(): Promise<boolean> {
+  try {
+    const settingsDoc = await db.collection(COLLECTIONS.PLATFORM_SETTINGS).doc('global_config').get();
+    if (settingsDoc.exists && settingsDoc.data()?.superAdminCredentialHash) {
+      return true;
+    }
+
+    const usersSnap = await db
+      .collection(COLLECTIONS.USERS)
+      .where('email', '==', SUPER_ADMIN_EMAIL)
+      .limit(1)
+      .get();
+
+    if (!usersSnap.empty) {
+      const userData = usersSnap.docs[0].data();
+      if (userData?.credentialHash) {
+        return true;
+      }
+      if (typeof userData?.password === 'string' && userData.password.trim().length > 0) {
+        return true;
+      }
+    }
+  } catch (err) {
+    console.warn('Unable to inspect Super Admin credential configuration:', err);
+  }
+  return false;
+}
+
+/**
+ * Strictly validates Super Admin credentials against the cloud-persisted custom hash.
+ * Hardcoded default fallback passwords have been removed; fails closed on any error.
  */
 export async function verifySuperAdminMasterCredential(input?: string): Promise<boolean> {
   if (!input) return false;
   const trimmed = input.trim();
   if (!trimmed) return false;
 
-  const inputHash = await computeSha256Hex(trimmed);
-  if (!inputHash) return false;
-
   try {
     // 1. Check dynamic security credential hash configured in Firestore platform settings
     const settingsDoc = await db.collection(COLLECTIONS.PLATFORM_SETTINGS).doc('global_config').get();
     if (settingsDoc.exists) {
       const data = settingsDoc.data();
-      if (data?.superAdminCredentialHash) {
-        if (data.superAdminCredentialHash === inputHash) {
+      if (typeof data?.superAdminCredentialHash === 'string' && data.superAdminCredentialHash) {
+        if (await verifyPasswordAgainstHash(trimmed, data.superAdminCredentialHash)) {
           return true;
         }
+        // A global credential hash is explicitly configured and did not match -> reject
+        return false;
       }
     }
 
     // 2. Check super admin user record in Firestore users collection
     const usersSnap = await db
       .collection(COLLECTIONS.USERS)
-      .where('email', '==', 'nawarkuldeep@gmail.com')
+      .where('email', '==', SUPER_ADMIN_EMAIL)
       .limit(1)
       .get();
 
     if (!usersSnap.empty) {
       const userData = usersSnap.docs[0].data();
-      if (userData?.credentialHash && userData.credentialHash === inputHash) {
-        return true;
+      if (typeof userData?.credentialHash === 'string' && userData.credentialHash) {
+        return await verifyPasswordAgainstHash(trimmed, userData.credentialHash);
       }
-      if (userData?.password && (userData.password === trimmed || (await computeSha256Hex(userData.password)) === inputHash)) {
-        return true;
+      if (typeof userData?.password === 'string' && userData.password.trim().length > 0) {
+        const inputDigest = await computeSha256Hex(trimmed);
+        const storedDigest = await computeSha256Hex(userData.password.trim());
+        return constantTimeEqual(inputDigest, storedDigest);
       }
-    }
-
-    // 3. Match against default standard master presets
-    if (DEFAULT_SUPER_ADMIN_PASSWORDS.includes(trimmed)) {
-      return true;
     }
   } catch (err) {
-    console.warn('Dynamic master credential verification warning:', err);
-    // Fallback check on network or permission glitches
-    if (DEFAULT_SUPER_ADMIN_PASSWORDS.includes(trimmed)) {
-      return true;
-    }
+    console.warn('Super Admin credential verification failed (fail-closed):', err);
   }
 
   return false;
 }
 
 /**
- * Updates the Super Admin Master Credential hash in cloud Firestore storage
+ * Updates the Super Admin Master Credential salted hash in cloud Firestore storage
+ * and clears any legacy plaintext password field on the Super Admin user record.
  */
 export async function updateSuperAdminMasterCredential(newCredentialText: string): Promise<boolean> {
   const trimmed = newCredentialText.trim();
-  if (!trimmed) return false;
+  if (trimmed.length < MIN_SUPER_ADMIN_PASSWORD_LENGTH) return false;
 
-  const newHash = await computeSha256Hex(trimmed);
+  const newHash = await hashPasswordWithSalt(trimmed);
   if (!newHash) return false;
 
   try {
@@ -323,17 +385,17 @@ export async function updateSuperAdminMasterCredential(newCredentialText: string
     await db.collection(COLLECTIONS.PLATFORM_SETTINGS).doc('global_config').set(
       {
         superAdminCredentialHash: newHash,
-        superAdminUpdatedEmail: 'nawarkuldeep@gmail.com',
+        superAdminUpdatedEmail: SUPER_ADMIN_EMAIL,
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
     );
 
-    // Also update super admin user record if present
+    // Also update super admin user record if present and remove legacy plaintext password
     try {
       const usersSnap = await db
         .collection(COLLECTIONS.USERS)
-        .where('email', '==', 'nawarkuldeep@gmail.com')
+        .where('email', '==', SUPER_ADMIN_EMAIL)
         .limit(1)
         .get();
 
@@ -342,6 +404,7 @@ export async function updateSuperAdminMasterCredential(newCredentialText: string
         await userDocRef.set(
           {
             credentialHash: newHash,
+            password: null,
             updatedAt: new Date().toISOString(),
           },
           { merge: true }
@@ -356,7 +419,7 @@ export async function updateSuperAdminMasterCredential(newCredentialText: string
 
     await recordSecurityAuditLog(
       'SUPER_ADMIN_PASSWORD_UPDATED',
-      'Super Admin master password / PIN credential was successfully updated in cloud store.',
+      'Super Admin master password credential was securely updated in cloud store.',
       'info'
     );
 
@@ -365,6 +428,40 @@ export async function updateSuperAdminMasterCredential(newCredentialText: string
     console.error('Failed to update Super Admin master credential in Firestore:', err);
     return false;
   }
+}
+
+/**
+ * One-time initial setup for the Super Admin password when no custom credential exists yet.
+ * Refuses to overwrite an already-configured credential.
+ */
+export async function claimInitialSuperAdminCredential(
+  newCredentialText: string
+): Promise<{ success: boolean; error?: string }> {
+  const trimmed = (newCredentialText || '').trim();
+  if (trimmed.length < MIN_SUPER_ADMIN_PASSWORD_LENGTH) {
+    return {
+      success: false,
+      error: `Password must be at least ${MIN_SUPER_ADMIN_PASSWORD_LENGTH} characters long.`,
+    };
+  }
+
+  const alreadyConfigured = await hasConfiguredSuperAdminCredential();
+  if (alreadyConfigured) {
+    return {
+      success: false,
+      error: 'A Super Admin password is already configured. Please sign in with your existing password or Google.',
+    };
+  }
+
+  const saved = await updateSuperAdminMasterCredential(trimmed);
+  if (!saved) {
+    return {
+      success: false,
+      error: 'Unable to save the Super Admin password right now. Please try again.',
+    };
+  }
+
+  return { success: true };
 }
 
 /**
@@ -670,14 +767,11 @@ export function lockActiveSession() {
 }
 
 /**
- * Unlock a locked session with valid credential
+ * Unlocks a locked session after the caller has verified identity via Firebase Auth.
  */
-export function unlockActiveSession(passwordOrPin: string): boolean {
+export function unlockSessionWithVerifiedAuth(): boolean {
   const current = getStoredSession();
   if (!current) return false;
-
-  const trimmed = passwordOrPin.trim();
-  if (!trimmed) return false;
 
   const unlocked: UserSessionData = {
     ...current,
@@ -686,6 +780,50 @@ export function unlockActiveSession(passwordOrPin: string): boolean {
   };
   saveSessionToStorage(unlocked, unlocked.rememberMe);
   return true;
+}
+
+/**
+ * Unlock a locked session with valid credential.
+ * Strictly validates Super Admin credentials against the cloud hash (no fallback presets).
+ */
+export async function unlockActiveSession(passwordOrPin: string): Promise<boolean> {
+  const current = getStoredSession();
+  if (!current) return false;
+
+  const trimmed = passwordOrPin.trim();
+  if (!trimmed) return false;
+
+  const isSuperSession =
+    current.role === 'super_admin' || current.email.toLowerCase().trim() === SUPER_ADMIN_EMAIL;
+
+  if (isSuperSession) {
+    const valid = await verifySuperAdminMasterCredential(trimmed);
+    if (!valid) return false;
+  } else {
+    try {
+      const snap = await db
+        .collection(COLLECTIONS.USERS)
+        .where('email', '==', current.email.toLowerCase().trim())
+        .limit(1)
+        .get();
+      if (!snap.empty) {
+        const userData = snap.docs[0].data();
+        if (typeof userData?.credentialHash === 'string' && userData.credentialHash) {
+          const valid = await verifyPasswordAgainstHash(trimmed, userData.credentialHash);
+          if (!valid) return false;
+        } else if (typeof userData?.password === 'string' && userData.password.trim().length > 0) {
+          const inputDigest = await computeSha256Hex(trimmed);
+          const storedDigest = await computeSha256Hex(userData.password.trim());
+          if (!constantTimeEqual(inputDigest, storedDigest)) return false;
+        }
+      }
+    } catch (err) {
+      console.warn('Session unlock credential verification failed (fail-closed):', err);
+      return false;
+    }
+  }
+
+  return unlockSessionWithVerifiedAuth();
 }
 
 /**

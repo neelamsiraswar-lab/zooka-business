@@ -26,7 +26,12 @@ import { useAuth } from '../context/AuthContext';
 import { useDialog } from '../context/DialogContext';
 import { getPlatformSettings, updatePlatformSettings } from '../db/platformSettings';
 import { INDIAN_STATES } from '../data/indianStates';
-import { updateSuperAdminMasterCredential } from '../lib/sessionSecurity';
+import {
+  updateSuperAdminMasterCredential,
+  hasConfiguredSuperAdminCredential,
+  verifySuperAdminMasterCredential,
+  MIN_SUPER_ADMIN_PASSWORD_LENGTH,
+} from '../lib/sessionSecurity';
 
 export const ProfileSettingsView: React.FC = () => {
   const { profile, user, updateProfile } = useAuth();
@@ -152,6 +157,21 @@ export const ProfileSettingsView: React.FC = () => {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [hasExistingPassword, setHasExistingPassword] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    hasConfiguredSuperAdminCredential()
+      .then((configured) => {
+        if (mounted) setHasExistingPassword(configured);
+      })
+      .catch(() => {
+        if (mounted) setHasExistingPassword(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -243,19 +263,41 @@ export const ProfileSettingsView: React.FC = () => {
 
   const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword !== confirmPassword) {
+    const trimmedNew = newPassword.trim();
+    const trimmedConfirm = confirmPassword.trim();
+
+    if (trimmedNew !== trimmedConfirm) {
       dialog.toast.error('New passwords do not match');
       return;
     }
-    if (newPassword.length < 6) {
-      dialog.toast.error('Password must be at least 6 characters long');
+    if (trimmedNew.length < MIN_SUPER_ADMIN_PASSWORD_LENGTH) {
+      dialog.toast.error(`Password must be at least ${MIN_SUPER_ADMIN_PASSWORD_LENGTH} characters long`);
       return;
     }
 
     setSavingPassword(true);
     try {
-      await updateSuperAdminMasterCredential(newPassword);
-      dialog.toast.success('Super Admin password and security passkeys updated successfully');
+      const alreadySet = await hasConfiguredSuperAdminCredential();
+      if (alreadySet) {
+        if (!currentPassword.trim()) {
+          dialog.toast.error('Please enter your current password to confirm this change.');
+          return;
+        }
+        const isCurrentValid = await verifySuperAdminMasterCredential(currentPassword);
+        if (!isCurrentValid) {
+          dialog.toast.error('Current password is incorrect.');
+          return;
+        }
+      }
+
+      const saved = await updateSuperAdminMasterCredential(trimmedNew);
+      if (!saved) {
+        dialog.toast.error('Failed to save password in cloud storage. Please try again.');
+        return;
+      }
+
+      setHasExistingPassword(true);
+      dialog.toast.success('Super Admin password updated securely');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -426,14 +468,22 @@ export const ProfileSettingsView: React.FC = () => {
               </div>
 
               <form onSubmit={handleUpdatePassword} className="space-y-4 text-xs">
+                {hasExistingPassword === false && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px]">
+                    No custom Super Admin password is saved yet. Set a strong password below to enable password login.
+                  </div>
+                )}
+
                 <div>
-                  <label className="block font-semibold text-slate-300 mb-1.5">Current Password</label>
+                  <label className="block font-semibold text-slate-300 mb-1.5">
+                    Current Password{hasExistingPassword === false ? ' (not set yet)' : ''}
+                  </label>
                   <input
                     type="password"
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
                     placeholder="••••••••••••"
-                    required
+                    required={hasExistingPassword !== false}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-500"
                   />
                 </div>
@@ -445,7 +495,8 @@ export const ProfileSettingsView: React.FC = () => {
                       type="password"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="At least 6 characters"
+                      placeholder={`At least ${MIN_SUPER_ADMIN_PASSWORD_LENGTH} characters`}
+                      minLength={MIN_SUPER_ADMIN_PASSWORD_LENGTH}
                       required
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-500"
                     />
@@ -457,6 +508,7 @@ export const ProfileSettingsView: React.FC = () => {
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Re-enter new password"
+                      minLength={MIN_SUPER_ADMIN_PASSWORD_LENGTH}
                       required
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-500"
                     />

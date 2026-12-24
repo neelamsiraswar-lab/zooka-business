@@ -39,6 +39,9 @@ import {
   resetSuperAdminAttempts,
   recordSecurityAuditLog,
   verifySuperAdminMasterCredential,
+  hasConfiguredSuperAdminCredential,
+  unlockSessionWithVerifiedAuth,
+  SUPER_ADMIN_EMAIL,
   purgeLegacyAndUnprotectedStorage,
 } from '../lib/sessionSecurity';
 
@@ -92,10 +95,11 @@ interface AuthContextType {
   signInDemoAccountant: () => Promise<void>;
   signInDemoRole: (role: UserRole) => Promise<void>;
   signInSuperAdmin: (masterPinOrPassword?: string, rememberMe?: boolean) => Promise<void>;
+  signInSuperAdminWithGoogle: (rememberMe?: boolean) => Promise<void>;
   signInAsUser: (targetUser: { uid: string; email: string; displayName?: string | null; avatarUrl?: string | null; role?: UserRole }) => Promise<void>;
   logout: () => Promise<void>;
   lockSession: () => void;
-  unlockSession: (pinOrPassword: string) => boolean;
+  unlockSession: (pinOrPassword: string) => Promise<boolean>;
   elevateSuperAdmin: (securityPin: string) => Promise<{ success: boolean; error?: string }>;
   dropSuperAdminElevation: () => Promise<void>;
   getToken: () => Promise<string | null>;
@@ -358,7 +362,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const trimmedEmail = email.toLowerCase().trim();
     const trimmedPass = pass.trim();
     const trimmedName = name.trim();
-    const targetRole: UserRole = trimmedEmail === 'nawarkuldeep@gmail.com' ? 'super_admin' : (role || 'accountant');
+
+    if (trimmedEmail === SUPER_ADMIN_EMAIL) {
+      const reservedMsg = 'This administrator email is reserved and cannot be registered through self-signup. Please use Super Admin Sign In.';
+      setError(reservedMsg);
+      setLoading(false);
+      throw new Error(reservedMsg);
+    }
+
+    const targetRole: UserRole = role === 'super_admin' ? 'accountant' : (role || 'accountant');
 
     try {
       let fbUser: any = null;
@@ -397,7 +409,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           id: nextId,
           uid,
           email: trimmedEmail,
-          displayName: trimmedName || (targetRole === 'super_admin' ? 'Kuldeep Siraswar (Super Admin)' : trimmedEmail.split('@')[0]),
+          displayName: trimmedName || trimmedEmail.split('@')[0],
           avatarUrl,
           role: targetRole,
           password: trimmedPass,
@@ -441,9 +453,99 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const establishSuperAdminSession = async (rememberMe: boolean, authMethodLabel: string) => {
+    const targetEmail = SUPER_ADMIN_EMAIL;
+    const formattedName = 'Kuldeep Siraswar (Super Admin)';
+    const cloudPersona = await getPersonaByEmail(targetEmail);
+    const userRecord = await getOrCreateUser(
+      cloudPersona?.uid || auth.currentUser?.uid || 'admin-kuldeep-nawar',
+      targetEmail,
+      formattedName,
+      auth.currentUser?.photoURL || cloudPersona?.photoURL || 'https://api.dicebear.com/7.x/initials/svg?seed=Kuldeep',
+      'super_admin'
+    );
+
+    const newSession = createSessionData(
+      {
+        uid: auth.currentUser?.uid || userRecord.uid,
+        userId: userRecord.id,
+        email: targetEmail,
+        displayName: formattedName,
+        photoURL: auth.currentUser?.photoURL || userRecord.avatarUrl || 'https://api.dicebear.com/7.x/initials/svg?seed=Kuldeep',
+        role: 'super_admin',
+      },
+      rememberMe,
+      true // Elevate privileges immediately after verified auth
+    );
+
+    saveSessionToStorage(newSession, rememberMe);
+    setRememberedCredentials(targetEmail, rememberMe);
+
+    setSession(newSession);
+    setUser(newSession);
+    setIsSuperAdminElevated(true);
+
+    const devTokenString = `dev-token-${btoa(unescape(encodeURIComponent(JSON.stringify(newSession))))}`;
+    setToken(devTokenString);
+    await fetchProfile(devTokenString);
+
+    try {
+      localStorage.setItem('last_active_tab', 'super_admin');
+    } catch {}
+
+    await recordSecurityAuditLog(
+      'SUPER_ADMIN_AUTHENTICATED',
+      `Super Admin authenticated securely via ${authMethodLabel}.`,
+      'info'
+    );
+  };
+
+  /**
+   * Super Admin Authentication via Firebase Google Sign-In
+   * Verifies the signed-in Google account email strictly matches SUPER_ADMIN_EMAIL.
+   */
+  const signInSuperAdminWithGoogle = async (rememberMe = true) => {
+    if (isAuthenticatingRef.current) return;
+    isAuthenticatingRef.current = true;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const result = await signInWithPopup(auth, googleAuthProvider);
+      const signedEmail = (result.user.email || '').toLowerCase().trim();
+      if (signedEmail !== SUPER_ADMIN_EMAIL) {
+        await signOut(auth).catch(() => {});
+        const denyMsg = `Access denied. Only ${SUPER_ADMIN_EMAIL} is authorized for Super Admin access.`;
+        await recordSecurityAuditLog(
+          'SUPER_ADMIN_GOOGLE_DENIED',
+          `Unauthorized Google account attempted Super Admin access: ${signedEmail || 'unknown'}`,
+          'critical'
+        );
+        setError(denyMsg);
+        throw new Error(denyMsg);
+      }
+
+      resetSuperAdminAttempts();
+      await establishSuperAdminSession(rememberMe, 'Firebase Google Auth');
+    } catch (err: any) {
+      let msg = err?.message || 'Google authentication failed for Super Admin.';
+      if (err?.code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+        msg = 'Google Sign-In popup was closed before completion.';
+      } else if (msg.includes('INTERNAL ASSERTION FAILED')) {
+        msg = 'Browser popup restriction detected. Use your saved custom Super Admin password instead.';
+      }
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setLoading(false);
+      isAuthenticatingRef.current = false;
+    }
+  };
+
   /**
    * Secure Super Admin Authentication Gate
-   * Validates Master PIN / Credentials, enforces rate limiting, and elevates privileges
+   * Strictly validates against either a verified Firebase Auth session OR the saved custom password hash.
+   * All hardcoded default fallback passwords have been removed.
    */
   const signInSuperAdmin = async (masterPinOrPassword?: string, rememberMe = true) => {
     setLoading(true);
@@ -459,11 +561,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const providedPin = (masterPinOrPassword || '').trim();
-    // Validate master credential or check if active session is verified super admin
-    const isCurrentUserSuperAdmin = session?.email === 'nawarkuldeep@gmail.com' || auth.currentUser?.email === 'nawarkuldeep@gmail.com';
-    const isPinValid = providedPin ? await verifySuperAdminMasterCredential(providedPin) : isCurrentUserSuperAdmin;
+    // Only trust real Firebase Auth identity when no password is supplied
+    const isVerifiedFirebaseSuperAdmin =
+      (auth.currentUser?.email || '').toLowerCase().trim() === SUPER_ADMIN_EMAIL;
 
-    if (!isPinValid) {
+    let isAuthorized = false;
+    let authMethodLabel = 'Custom Password';
+
+    if (providedPin) {
+      isAuthorized = await verifySuperAdminMasterCredential(providedPin);
+      if (!isAuthorized) {
+        const hasCustom = await hasConfiguredSuperAdminCredential();
+        if (!hasCustom) {
+          const setupMsg = 'No custom Super Admin password is set yet. Please complete first-time setup or sign in with Google.';
+          setError(setupMsg);
+          setLoading(false);
+          throw new Error(setupMsg);
+        }
+      }
+    } else if (isVerifiedFirebaseSuperAdmin) {
+      isAuthorized = true;
+      authMethodLabel = 'Firebase Auth Session';
+    } else {
+      const missingMsg = 'Please enter your saved Super Admin password or sign in with Google.';
+      setError(missingMsg);
+      setLoading(false);
+      throw new Error(missingMsg);
+    }
+
+    if (!isAuthorized) {
       const nextBf = recordFailedSuperAdminAttempt();
       await recordSecurityAuditLog(
         'SUPER_ADMIN_AUTH_FAILED',
@@ -472,7 +598,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       const failMsg = nextBf.isBruteForceLocked
         ? `Too many failed attempts. Super Admin locked for ${SESSION_CONFIG.SUPER_ADMIN_LOCKOUT_SECONDS} seconds.`
-        : `Invalid Master PIN or Password. Attempts remaining: ${SESSION_CONFIG.MAX_SUPER_ADMIN_ATTEMPTS - nextBf.failedAttempts}`;
+        : `Invalid Super Admin password. Attempts remaining: ${SESSION_CONFIG.MAX_SUPER_ADMIN_ATTEMPTS - nextBf.failedAttempts}`;
       setError(failMsg);
       setLoading(false);
       throw new Error(failMsg);
@@ -482,50 +608,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     resetSuperAdminAttempts();
 
     try {
-      const targetEmail = 'nawarkuldeep@gmail.com';
-      const formattedName = 'Kuldeep Siraswar (Super Admin)';
-      const cloudPersona = await getPersonaByEmail(targetEmail);
-      const userRecord = await getOrCreateUser(
-        cloudPersona?.uid || 'admin-kuldeep-nawar',
-        targetEmail,
-        formattedName,
-        cloudPersona?.photoURL || 'https://api.dicebear.com/7.x/initials/svg?seed=Kuldeep',
-        'super_admin'
-      );
-
-      const newSession = createSessionData(
-        {
-          uid: userRecord.uid,
-          userId: userRecord.id,
-          email: targetEmail,
-          displayName: formattedName,
-          photoURL: userRecord.avatarUrl || 'https://api.dicebear.com/7.x/initials/svg?seed=Kuldeep',
-          role: 'super_admin',
-        },
-        rememberMe,
-        true // Elevate privileges immediately
-      );
-
-      saveSessionToStorage(newSession, rememberMe);
-      setRememberedCredentials(targetEmail, rememberMe);
-
-      setSession(newSession);
-      setUser(newSession);
-      setIsSuperAdminElevated(true);
-
-      const devTokenString = `dev-token-${btoa(unescape(encodeURIComponent(JSON.stringify(newSession))))}`;
-      setToken(devTokenString);
-      await fetchProfile(devTokenString);
-
-      try {
-        localStorage.setItem('last_active_tab', 'super_admin');
-      } catch {}
-
-      await recordSecurityAuditLog(
-        'SUPER_ADMIN_AUTHENTICATED',
-        'Super Admin authenticated securely with elevated master privileges.',
-        'info'
-      );
+      await establishSuperAdminSession(rememberMe, authMethodLabel);
     } catch (err: any) {
       console.error('Super Admin sign in error:', err);
       const msg = err?.message || 'Failed to authenticate Super Admin.';
@@ -542,7 +625,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const trimmedEmail = email.toLowerCase().trim();
     const trimmedPass = pass.trim();
 
-    if (trimmedEmail === 'nawarkuldeep@gmail.com') {
+    if (trimmedEmail === SUPER_ADMIN_EMAIL) {
+      // First attempt Firebase Auth email/password verification if configured
+      try {
+        const result = await signInWithEmailAndPassword(auth, trimmedEmail, pass);
+        if (result?.user && (result.user.email || '').toLowerCase().trim() === SUPER_ADMIN_EMAIL) {
+          resetSuperAdminAttempts();
+          await establishSuperAdminSession(rememberMe, 'Firebase Email/Password Auth');
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Fall through to strict saved custom password hash check (no default presets)
+      }
       return signInSuperAdmin(trimmedPass, rememberMe);
     }
 
@@ -752,6 +847,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signInDemoRole = async (role: UserRole) => {
+    if (role === 'super_admin') {
+      const denyMsg = 'Demo login is not permitted for Super Admin. Please use Super Admin Sign In.';
+      setError(denyMsg);
+      throw new Error(denyMsg);
+    }
     setLoading(true);
     setError(null);
     try {
@@ -767,7 +867,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           role: persona.role,
         },
         true,
-        role === 'super_admin'
+        false
       );
 
       saveSessionToStorage(newSession, true);
@@ -825,8 +925,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     recordSecurityAuditLog('SESSION_LOCKED_MANUAL', 'User manually locked active session');
   };
 
-  const unlockSession = (pinOrPassword: string): boolean => {
-    const success = unlockActiveSession(pinOrPassword);
+  const unlockSession = async (pinOrPassword: string): Promise<boolean> => {
+    // Allow unlocking a Super Admin locked session via already-verified Firebase Auth Google popup or strict password check
+    const isSuper = session?.role === 'super_admin' || session?.email?.toLowerCase().trim() === SUPER_ADMIN_EMAIL;
+    if (!pinOrPassword.trim() && isSuper && (auth.currentUser?.email || '').toLowerCase().trim() === SUPER_ADMIN_EMAIL) {
+      const ok = unlockSessionWithVerifiedAuth();
+      if (ok) {
+        setIsSessionLocked(false);
+        syncActiveSessionState();
+        recordSecurityAuditLog('SESSION_UNLOCKED', 'Super Admin unlocked session via verified Firebase Auth');
+        return true;
+      }
+      return false;
+    }
+    const success = await unlockActiveSession(pinOrPassword);
     if (success) {
       setIsSessionLocked(false);
       syncActiveSessionState();
@@ -911,6 +1023,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signInDemoAccountant,
         signInDemoRole,
         signInSuperAdmin,
+        signInSuperAdminWithGoogle,
         signInAsUser,
         logout,
         lockSession,
