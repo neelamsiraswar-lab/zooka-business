@@ -54,7 +54,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Workspace, ArchitecturalPillar, CustomerReview, FeatureBadge, HomepageSection, HomepageFaq } from '../types';
+import { Workspace, ArchitecturalPillar, CustomerReview, FeatureBadge, HomepageSection, HomepageFaq, SubscriptionChangeRequest } from '../types';
 import {
   getAllWorkspaces,
   createWorkspace,
@@ -101,6 +101,8 @@ import { HomepageCustomizationManager } from './HomepageCustomizationManager';
 import { getAllHomepageFaqs } from '../db/homepageFaqs';
 import { HomepageFaqManager } from './HomepageFaqManager';
 import { FullScreenButton } from './FullScreenButton';
+import { getAllSubscriptionChangeRequests } from '../db/subscriptionRequests';
+import { SuperAdminApprovalQueue } from './SuperAdminApprovalQueue';
 
 interface SuperAdminDashboardViewProps {
   onSwitchWorkspace?: (workspace: Workspace) => void;
@@ -132,6 +134,9 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
   const [featureBadges, setFeatureBadges] = useState<FeatureBadge[]>([]);
   const [homepageSections, setHomepageSections] = useState<HomepageSection[]>([]);
   const [faqs, setFaqs] = useState<HomepageFaq[]>([]);
+  const [changeRequests, setChangeRequests] = useState<SubscriptionChangeRequest[]>([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const pendingRequestsCount = changeRequests.filter((r) => r.status === 'pending').length;
 
   const [internalDashboardViewTab, setInternalDashboardViewTab] = useState<
     'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'faqs' | 'homepage' | 'audit' | 'analytics' | 'profile'
@@ -299,6 +304,18 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     }
   };
 
+  const loadChangeRequests = async () => {
+    setRequestsLoading(true);
+    try {
+      const fetched = await getAllSubscriptionChangeRequests();
+      setChangeRequests(fetched || []);
+    } catch (err: any) {
+      console.error('Failed to load subscription change requests:', err);
+    } finally {
+      setRequestsLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadWorkspaces();
     loadPlans();
@@ -307,6 +324,7 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     loadFeatureBadges();
     loadHomepageSections();
     loadFaqs();
+    loadChangeRequests();
 
     const handleSuperAdminRefresh = () => {
       loadWorkspaces();
@@ -316,6 +334,7 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
       loadFeatureBadges();
       loadHomepageSections();
       loadFaqs();
+      loadChangeRequests();
     };
     const handlePillarsUpdate = () => {
       loadPillars();
@@ -335,6 +354,9 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     const handleFaqsUpdate = () => {
       loadFaqs();
     };
+    const handleRequestsUpdate = () => {
+      loadChangeRequests();
+    };
 
     window.addEventListener('refresh-super-admin', handleSuperAdminRefresh as EventListener);
     window.addEventListener('architectural_pillars_updated', handlePillarsUpdate);
@@ -343,6 +365,7 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     window.addEventListener('feature_badges_updated', handleBadgesUpdate);
     window.addEventListener('homepage_sections_updated', handleHomepageSectionsUpdate);
     window.addEventListener('homepage_faqs_updated', handleFaqsUpdate);
+    window.addEventListener('subscription_requests_updated', handleRequestsUpdate);
     return () => {
       window.removeEventListener('refresh-super-admin', handleSuperAdminRefresh as EventListener);
       window.removeEventListener('architectural_pillars_updated', handlePillarsUpdate);
@@ -351,6 +374,7 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
       window.removeEventListener('feature_badges_updated', handleBadgesUpdate);
       window.removeEventListener('homepage_sections_updated', handleHomepageSectionsUpdate);
       window.removeEventListener('homepage_faqs_updated', handleFaqsUpdate);
+      window.removeEventListener('subscription_requests_updated', handleRequestsUpdate);
     };
   }, []);
 
@@ -755,7 +779,7 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
           {[
             { id: 'home', label: 'Master Overview', icon: Building2 },
             { id: 'workspaces', label: 'Workspaces', icon: Layers, count: workspaces.length },
-            { id: 'subscriptions', label: 'Subscriptions & Quotas', icon: CreditCard },
+            { id: 'subscriptions', label: 'Subscriptions & Quotas', icon: CreditCard, count: pendingRequestsCount > 0 ? pendingRequestsCount : undefined },
             { id: 'catalog', label: 'Plan Catalog', icon: Sparkles, count: plans.length },
             { id: 'pillars', label: 'Architectural Pillars', icon: Layers, count: pillars.length },
             { id: 'badges', label: 'Feature Badges', icon: ShieldCheck, count: featureBadges.length },
@@ -1869,6 +1893,15 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
               </span>
             </div>
           </div>
+
+          <SuperAdminApprovalQueue
+            requests={changeRequests}
+            loading={requestsLoading}
+            plans={plans}
+            reviewerEmail={user?.email || profile?.email}
+            onRefresh={loadChangeRequests}
+            onWorkspaceChanged={loadWorkspaces}
+          />
 
           <div className="space-y-4">
               {/* Filter Bar */}

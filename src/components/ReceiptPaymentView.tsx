@@ -174,6 +174,13 @@ export const ReceiptPaymentView: React.FC<ReceiptPaymentViewProps> = ({
     setShowVoucherModal(true);
   };
 
+  useEffect(() => {
+    if (!initialType && !initialPartyId && !initialInvoiceId) return;
+    const typeToOpen: 'receipt' | 'payment' = initialType || 'receipt';
+    setActiveFilter(typeToOpen);
+    openNewVoucherModal(typeToOpen, initialPartyId, initialInvoiceId);
+  }, [initialType, initialPartyId, initialInvoiceId]);
+
   // When party selection changes, update partyName and reset linked invoice if needed
   const handlePartyChange = (id: string) => {
     setSelectedPartyId(id);

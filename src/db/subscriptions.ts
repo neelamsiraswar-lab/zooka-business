@@ -197,6 +197,8 @@ export async function recordSubscriptionInvoice(params: {
   baseAmountOverride?: number;
   taxAmountOverride?: number;
   totalAmountOverride?: number;
+  periodStartOverride?: string;
+  periodEndOverride?: string;
   availablePlans?: PlanTierConfig[];
 }): Promise<SubscriptionInvoice> {
   const {
@@ -210,6 +212,8 @@ export async function recordSubscriptionInvoice(params: {
     baseAmountOverride,
     taxAmountOverride,
     totalAmountOverride,
+    periodStartOverride,
+    periodEndOverride,
     availablePlans,
   } = params;
 
@@ -219,14 +223,14 @@ export async function recordSubscriptionInvoice(params: {
   const seq = await getNextSequenceId('sub_invoice_seq');
   const now = new Date();
   
-  const prefix = localStorage.getItem('platform_sub_invoice_prefix') || 'SUB';
-  const suffix = localStorage.getItem('platform_sub_invoice_suffix') || '2026-27';
-  const padding = parseInt(localStorage.getItem('platform_sub_invoice_padding') || '4', 10);
-  const nextNumStr = localStorage.getItem('platform_sub_invoice_next_num');
+  const prefix = typeof localStorage !== 'undefined' ? (localStorage.getItem('platform_sub_invoice_prefix') || 'SUB') : 'SUB';
+  const suffix = typeof localStorage !== 'undefined' ? (localStorage.getItem('platform_sub_invoice_suffix') || '2026-27') : '2026-27';
+  const padding = typeof localStorage !== 'undefined' ? (parseInt(localStorage.getItem('platform_sub_invoice_padding') || '4', 10) || 4) : 4;
+  const nextNumStr = typeof localStorage !== 'undefined' ? localStorage.getItem('platform_sub_invoice_next_num') : null;
 
   const baseNum = nextNumStr && !isNaN(Number(nextNumStr)) ? Number(nextNumStr) : 42;
-  const currentSeqNum = baseNum + (seq - 1);
-  const invoiceNumber = `${prefix}/${suffix}/${String(currentSeqNum).padStart(padding, '0')}`;
+  const currentSeqNum = seq > 1000000 ? String(seq).slice(-6) : String(baseNum + Math.max(0, seq - 1)).padStart(padding, '0');
+  const invoiceNumber = `${prefix}/${suffix}/${currentSeqNum}`;
 
   // Fetch workspace to determine intelligent date extension
   const wsRef = db.collection(COLLECTIONS.WORKSPACES).doc(workspaceId);
@@ -242,12 +246,20 @@ export async function recordSubscriptionInvoice(params: {
     }
   }
 
-  const periodStart = baseDate === now ? now.toISOString() : (existingWs?.currentPeriodStart || now.toISOString());
-  const periodEnd = new Date(baseDate);
-  if (billingCycle === 'annual') {
-    periodEnd.setFullYear(periodEnd.getFullYear() + 1);
+  const periodStart =
+    periodStartOverride ||
+    (baseDate === now ? now.toISOString() : (existingWs?.currentPeriodStart || now.toISOString()));
+  let computedPeriodEnd: string;
+  if (periodEndOverride) {
+    computedPeriodEnd = periodEndOverride;
   } else {
-    periodEnd.setMonth(periodEnd.getMonth() + 1);
+    const periodEnd = new Date(baseDate);
+    if (billingCycle === 'annual') {
+      periodEnd.setFullYear(periodEnd.getFullYear() + 1);
+    } else {
+      periodEnd.setMonth(periodEnd.getMonth() + 1);
+    }
+    computedPeriodEnd = periodEnd.toISOString();
   }
 
   const finalBaseAmount = baseAmountOverride !== undefined ? baseAmountOverride : cost.baseAmount;
@@ -269,17 +281,17 @@ export async function recordSubscriptionInvoice(params: {
     paymentMethod,
     transactionReference,
     periodStart,
-    periodEnd: periodEnd.toISOString(),
+    periodEnd: computedPeriodEnd,
     notes: notes || `Subscription payment for ${planConfig.name} (${billingCycle === 'annual' ? 'Yearly' : 'Monthly'})`,
   };
 
   // Persist to subscription_invoices collection
-  await db.collection('subscription_invoices').doc(newInvoice.id).set(newInvoice);
+  await db.collection(COLLECTIONS.SUBSCRIPTION_INVOICES).doc(newInvoice.id).set(newInvoice);
 
   // Update workspace subscription dates and push to local invoice list
   if (existingWs) {
-    const currentInvoices = existingWs.subscriptionInvoices || [];
-    const updatedInvoices = [newInvoice, ...currentInvoices].slice(0, 50);
+    const currentInvoices = Array.isArray(existingWs.subscriptionInvoices) ? existingWs.subscriptionInvoices : [];
+    const updatedInvoices = [newInvoice, ...currentInvoices.filter((i) => i.id !== newInvoice.id)].slice(0, 50);
 
     await wsRef.update({
       plan,
@@ -287,23 +299,27 @@ export async function recordSubscriptionInvoice(params: {
       subscriptionStatus: 'active',
       status: 'active',
       currentPeriodStart: periodStart,
-      currentPeriodEnd: periodEnd.toISOString(),
-      maxUsers: planConfig.maxUsers,
-      maxInvoicesPerMonth: planConfig.maxInvoicesPerMonth,
+      currentPeriodEnd: computedPeriodEnd,
+      maxUsers: planConfig.maxUsers ?? -1,
+      maxInvoicesPerMonth: planConfig.maxInvoicesPerMonth ?? -1,
       subscriptionInvoices: updatedInvoices,
       autoRenewReminderEnabled: existingWs.autoRenewReminderEnabled ?? true,
       updatedAt: now.toISOString(),
     });
   }
 
-  await logActivity(
-    1,
-    creatorEmail,
-    'RECORD_SUBSCRIPTION_INVOICE',
-    'subscription_invoice',
-    newInvoice.id,
-    `Generated Subscription Tax Invoice #${invoiceNumber} for ₹${finalTotalAmount.toLocaleString('en-IN')} (${plan.toUpperCase()} - ${billingCycle.toUpperCase()})`
-  );
+  try {
+    await logActivity(
+      1,
+      creatorEmail,
+      'RECORD_SUBSCRIPTION_INVOICE',
+      'subscription_invoice',
+      newInvoice.id,
+      `Generated Subscription Tax Invoice #${invoiceNumber} for ₹${finalTotalAmount.toLocaleString('en-IN')} (${plan.toUpperCase()} - ${billingCycle.toUpperCase()})`
+    );
+  } catch (logErr) {
+    console.warn('Could not record subscription invoice activity log:', logErr);
+  }
 
   return newInvoice;
 }

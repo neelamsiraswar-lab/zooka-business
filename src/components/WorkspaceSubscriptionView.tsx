@@ -5,38 +5,32 @@ import {
   SubscriptionPlanTier,
   SubscriptionBillingCycle,
   SubscriptionInvoice,
-  RenewalReminderLog,
+  SubscriptionChangeRequest,
 } from '../types';
 import {
-  CreditCard,
-  CheckCircle,
   Calendar,
   Zap,
   Users,
   FileText,
-  Building2,
   ShieldCheck,
   Check,
-  Receipt,
   Eye,
   RefreshCw,
-  QrCode,
   Sparkles,
   ArrowRight,
   Clock,
-  AlertCircle,
-  X,
   BellRing,
   Mail,
   CheckCircle2,
-  Shield,
   Bell,
   Send,
-  Lock,
+  ArrowUpCircle,
+  ArrowDownCircle,
+  Repeat,
+  XCircle,
+  Ban,
 } from 'lucide-react';
 import {
-  SUBSCRIPTION_PLANS,
-  COMPARISON_FEATURES,
   getPlanConfig,
   calculateSubscriptionCost,
   getDaysRemaining,
@@ -46,18 +40,22 @@ import {
   DEFAULT_BUILTIN_PLANS,
 } from '../data/subscriptionPlans';
 import {
-  updateSubscriptionPlan,
-  recordSubscriptionInvoice,
   getSampleSubscriptionInvoices,
   sendWorkspaceRenewalReminder,
   updateWorkspaceRenewalPreferences,
 } from '../db/subscriptions';
-import { evaluateSubscription, getRenewalReminderEvaluation } from '../lib/subscriptionEnforcement';
+import {
+  getAllSubscriptionChangeRequests,
+  cancelSubscriptionChangeRequest,
+} from '../db/subscriptionRequests';
+import { getRenewalReminderEvaluation } from '../lib/subscriptionEnforcement';
 import { getAllSubscriptionPlans } from '../db/subscriptionPlans';
 import { getActiveWorkspaceId, getAllWorkspaces } from '../db/workspaces';
 import { SubscriptionReceiptModal } from './SubscriptionReceiptModal';
 import { ProratedUpgradeModal } from './ProratedUpgradeModal';
-import { SecurePaymentModal } from './SecurePaymentModal';
+import { PlanChangeRequestModal } from './PlanChangeRequestModal';
+import { useDialog } from '../context/DialogContext';
+import { useAuth } from '../context/AuthContext';
 
 interface WorkspaceSubscriptionViewProps {
   workspace?: Workspace | null;
@@ -68,6 +66,8 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
   workspace: propWorkspace,
   onWorkspaceUpdated,
 }) => {
+  const dialog = useDialog();
+  const { user, profile } = useAuth();
   const [workspace, setWorkspace] = useState<Workspace | null>(propWorkspace || null);
   const [loading, setLoading] = useState(!propWorkspace);
   const [plans, setPlans] = useState<PlanTierConfig[]>(DEFAULT_BUILTIN_PLANS);
@@ -78,22 +78,20 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
     propWorkspace?.plan || 'professional'
   );
 
-  // Upgrade / Checkout Modal
-  const [showCheckoutModal, setShowCheckoutModal] = useState(false);
-  const [checkoutTier, setCheckoutTier] = useState<SubscriptionPlanTier>('professional');
-  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState<'UPI' | 'Bank Transfer' | 'Razorpay' | 'Card'>('UPI');
-  const [checkoutUtr, setCheckoutUtr] = useState('');
-  const [processingPayment, setProcessingPayment] = useState(false);
   const [celebrationMessage, setCelebrationMessage] = useState<string | null>(null);
 
-  // Dedicated Secure Payment Modal State
-  const [showSecurePaymentModal, setShowSecurePaymentModal] = useState(false);
-  const [paymentModalPlan, setPaymentModalPlan] = useState<SubscriptionPlanTier>(
+  // Plan change request modal state (no payment gateway)
+  const [showRequestModal, setShowRequestModal] = useState(false);
+  const [requestModalPlan, setRequestModalPlan] = useState<SubscriptionPlanTier>(
     propWorkspace?.plan || 'professional'
   );
-  const [paymentModalCycle, setPaymentModalCycle] = useState<SubscriptionBillingCycle>(
+  const [requestModalCycle, setRequestModalCycle] = useState<SubscriptionBillingCycle>(
     propWorkspace?.billingCycle || 'annual'
   );
+
+  // Plan change requests list for this workspace
+  const [changeRequests, setChangeRequests] = useState<SubscriptionChangeRequest[]>([]);
+  const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(null);
 
   // Auto-renewal reminder state
   const [sendingReminder, setSendingReminder] = useState(false);
@@ -111,6 +109,15 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
 
   // Invoice Receipt modal
   const [viewInvoice, setViewInvoice] = useState<SubscriptionInvoice | null>(null);
+
+  const loadWorkspaceRequests = async (wsId: string) => {
+    try {
+      const reqs = await getAllSubscriptionChangeRequests(wsId);
+      setChangeRequests(reqs);
+    } catch (err) {
+      console.warn('Could not load plan change requests:', err);
+    }
+  };
 
   // Fetch active workspace if not provided as prop
   useEffect(() => {
@@ -132,6 +139,7 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
             setBillingCycle(current.billingCycle || 'annual');
             setReminderEmail(current.renewalReminderEmail || current.ownerEmail || current.email || '');
             setAutoReminderEnabled(current.autoRenewReminderEnabled ?? true);
+            await loadWorkspaceRequests(current.id);
           }
         }
       } catch (err) {
@@ -150,10 +158,29 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
       setBillingCycle(propWorkspace.billingCycle || 'annual');
       setReminderEmail(propWorkspace.renewalReminderEmail || propWorkspace.ownerEmail || propWorkspace.email || '');
       setAutoReminderEnabled(propWorkspace.autoRenewReminderEnabled ?? true);
+      loadWorkspaceRequests(propWorkspace.id);
       getAllSubscriptionPlans().then((p) => {
         if (p && p.length > 0) setPlans(p);
       }).catch(console.error);
     }
+
+    const handlePlansUpdated = (e: any) => {
+      if (e?.detail && Array.isArray(e.detail) && e.detail.length > 0) {
+        setPlans(e.detail);
+      }
+    };
+    const handleRequestsUpdated = () => {
+      const targetId = propWorkspace?.id || getActiveWorkspaceId();
+      if (targetId) {
+        loadWorkspaceRequests(targetId);
+      }
+    };
+    window.addEventListener('subscription_plans_updated', handlePlansUpdated);
+    window.addEventListener('subscription_requests_updated', handleRequestsUpdated);
+    return () => {
+      window.removeEventListener('subscription_plans_updated', handlePlansUpdated);
+      window.removeEventListener('subscription_requests_updated', handleRequestsUpdated);
+    };
   }, [propWorkspace]);
 
   if (loading || !workspace) {
@@ -174,48 +201,73 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
       ? workspace.subscriptionInvoices
       : getSampleSubscriptionInvoices(workspace);
 
-  const checkoutCost = calculateSubscriptionCost(checkoutTier, billingCycle, plans);
+  const pendingRequest = changeRequests.find((r) => r.status === 'pending') || null;
 
-  const handleOpenSecurePaymentModal = (
+  const handleOpenRequestModal = (
     tier?: SubscriptionPlanTier,
     forcedCycle?: SubscriptionBillingCycle
   ) => {
-    if (tier) setPaymentModalPlan(tier);
+    setRequestModalPlan(tier || workspace.plan || 'professional');
+    const targetCycle = forcedCycle || billingCycle || workspace.billingCycle || 'annual';
+    setRequestModalCycle(targetCycle);
     if (forcedCycle) {
-      setPaymentModalCycle(forcedCycle);
       setBillingCycle(forcedCycle);
     }
-    setShowSecurePaymentModal(true);
+    setShowRequestModal(true);
   };
 
   const handleOpenCheckout = (tier: SubscriptionPlanTier, forcedCycle?: SubscriptionBillingCycle) => {
-    if (forcedCycle) {
-      setBillingCycle(forcedCycle);
-      setPaymentModalCycle(forcedCycle);
-    }
-    handleOpenSecurePaymentModal(tier, forcedCycle);
+    handleOpenRequestModal(tier, forcedCycle);
   };
 
-  const handleSecurePaymentSuccess = (updatedWs: Workspace, invoice: SubscriptionInvoice) => {
-    setWorkspace(updatedWs);
-    setSelectedTier(updatedWs.plan);
-    setBillingCycle(updatedWs.billingCycle || 'annual');
-    if (onWorkspaceUpdated) {
-      onWorkspaceUpdated(updatedWs);
-    }
-    const targetPlanName = getPlanConfig(updatedWs.plan, plans).name;
+  const handleRequestSubmitted = (req: SubscriptionChangeRequest) => {
+    setChangeRequests((prev) => [
+      req,
+      ...prev.filter((r) => r.id !== req.id && !(r.workspaceId === req.workspaceId && r.status === 'pending')),
+    ]);
+    const targetPlanName = getPlanConfig(req.targetPlan, plans).name;
+    const typeLabel =
+      req.requestType === 'upgrade'
+        ? 'upgrade'
+        : req.requestType === 'downgrade'
+        ? 'downgrade'
+        : req.requestType === 'cycle_change'
+        ? 'billing cycle change'
+        : 'renewal';
     setCelebrationMessage(
-      `Payment successful! Workspace subscription is now active on ${targetPlanName} (${updatedWs.billingCycle === 'annual' ? 'Yearly' : 'Monthly'}).`
+      `Your ${typeLabel} request to ${targetPlanName} (${req.targetBillingCycle === 'annual' ? 'Yearly' : 'Monthly'}) has been submitted for Super Admin approval.`
     );
-    setTimeout(() => setCelebrationMessage(null), 8000);
-    setViewInvoice(invoice);
+    dialog.toast.success('Request submitted for Super Admin approval.');
+    setTimeout(() => setCelebrationMessage(null), 9000);
+  };
+
+  const handleCancelPendingRequest = async (req: SubscriptionChangeRequest) => {
+    try {
+      setCancellingRequestId(req.id);
+      const updated = await cancelSubscriptionChangeRequest(
+        req.id,
+        user?.email || profile?.email || workspace.ownerEmail
+      );
+      setChangeRequests((prev) => prev.map((r) => (r.id === req.id ? updated : r)));
+      dialog.toast.info('Pending plan change request cancelled.');
+    } catch (err: any) {
+      console.error('Failed to cancel request:', err);
+      dialog.toast.error(err?.message || 'Could not cancel request.');
+    } finally {
+      setCancellingRequestId(null);
+    }
   };
 
   const handleSendTestReminder = async () => {
     if (!workspace) return;
     try {
       setSendingReminder(true);
-      const res = await sendWorkspaceRenewalReminder(workspace.id, 'email');
+      const res = await sendWorkspaceRenewalReminder(
+        workspace.id,
+        'email',
+        workspace.ownerEmail || 'nawarkuldeep@gmail.com',
+        plans
+      );
       setWorkspace(res.updatedWorkspace);
       if (onWorkspaceUpdated) {
         onWorkspaceUpdated(res.updatedWorkspace);
@@ -224,7 +276,7 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
       setTimeout(() => setReminderFeedback(null), 6000);
     } catch (err: any) {
       console.error('Failed to send renewal reminder:', err);
-      alert(err.message || 'Failed to dispatch renewal reminder.');
+      dialog.toast.error(err.message || 'Failed to dispatch renewal reminder.');
     } finally {
       setSendingReminder(false);
     }
@@ -266,64 +318,8 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
     }
   };
 
-  const handleProratedUpgradeSuccess = (updatedWs: Workspace, invoice: SubscriptionInvoice) => {
-    setWorkspace(updatedWs);
-    setSelectedTier(updatedWs.plan);
-    setBillingCycle(updatedWs.billingCycle || 'annual');
-    if (onWorkspaceUpdated) {
-      onWorkspaceUpdated(updatedWs);
-    }
-    const targetPlanName = getPlanConfig(updatedWs.plan, plans).name;
-    setCelebrationMessage(
-      `Congratulations! Workspace has been switched to ${targetPlanName} with prorated credit applied.`
-    );
-    setTimeout(() => setCelebrationMessage(null), 6000);
-    setViewInvoice(invoice);
-  };
-
-  const handleConfirmCheckout = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setProcessingPayment(true);
-      const generatedInvoice = await recordSubscriptionInvoice({
-        workspaceId: workspace.id,
-        plan: checkoutTier,
-        billingCycle,
-        paymentMethod: checkoutPaymentMethod,
-        transactionReference: checkoutUtr.trim() || `PAY-${Date.now().toString(36).toUpperCase()}`,
-        notes: `Online subscription renewal for ${workspace.businessName} (${checkoutTier})`,
-      });
-
-      const selectedPlanConfig = getPlanConfig(checkoutTier, plans);
-
-      const updatedWs: Workspace = {
-        ...workspace,
-        plan: checkoutTier,
-        billingCycle,
-        subscriptionStatus: 'active',
-        status: 'active',
-        currentPeriodStart: generatedInvoice.periodStart,
-        currentPeriodEnd: generatedInvoice.periodEnd,
-        maxUsers: selectedPlanConfig.maxUsers,
-        maxInvoicesPerMonth: selectedPlanConfig.maxInvoicesPerMonth,
-        subscriptionInvoices: [generatedInvoice, ...invoices],
-      };
-
-      setWorkspace(updatedWs);
-      if (onWorkspaceUpdated) {
-        onWorkspaceUpdated(updatedWs);
-      }
-
-      setShowCheckoutModal(false);
-      setCelebrationMessage(`Subscription successfully renewed/upgraded to ${selectedPlanConfig.name}!`);
-      setTimeout(() => setCelebrationMessage(null), 8000);
-      setViewInvoice(generatedInvoice);
-    } catch (err: any) {
-      console.error('Checkout error:', err);
-      alert(err.message || 'Payment processing failed');
-    } finally {
-      setProcessingPayment(false);
-    }
+  const handleProratedRequestSubmitted = (req: SubscriptionChangeRequest) => {
+    handleRequestSubmitted(req);
   };
 
   return (
@@ -340,6 +336,65 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
             className="text-slate-400 hover:text-white text-xs font-semibold cursor-pointer"
           >
             Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Pending Super Admin Approval Banner */}
+      {pendingRequest && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-white text-sm">
+                  Pending Super Admin Approval
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                  {pendingRequest.requestType.replace('_', ' ')}
+                </span>
+              </div>
+              <p className="text-slate-300">
+                Requested change:{' '}
+                <strong className="text-white">
+                  {getPlanConfig(pendingRequest.currentPlan, plans).name} ({pendingRequest.currentBillingCycle})
+                </strong>{' '}
+                →{' '}
+                <strong className="text-amber-300">
+                  {getPlanConfig(pendingRequest.targetPlan, plans).name} ({pendingRequest.targetBillingCycle})
+                </strong>
+                {' • '}
+                <span className="font-mono">
+                  Est. {formatINR(pendingRequest.estimatedTotalPayable)}
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Submitted{' '}
+                {new Date(pendingRequest.createdAt).toLocaleDateString('en-IN', {
+                  day: 'numeric',
+                  month: 'short',
+                  year: 'numeric',
+                })}
+                {pendingRequest.paymentReference ? ` • Ref: ${pendingRequest.paymentReference}` : ''}
+                {pendingRequest.notes ? ` • "${pendingRequest.notes}"` : ''}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleCancelPendingRequest(pendingRequest)}
+            disabled={cancellingRequestId === pendingRequest.id}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition shrink-0 disabled:opacity-50"
+          >
+            {cancellingRequestId === pendingRequest.id ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Ban className="w-3.5 h-3.5" />
+            )}
+            <span>Cancel Request</span>
           </button>
         </div>
       )}
@@ -436,18 +491,18 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
             </div>
             <div className="flex flex-col sm:flex-row md:flex-col gap-2">
               <button
-                onClick={() => handleOpenSecurePaymentModal(workspace.plan || 'professional', workspace.billingCycle || 'annual')}
+                onClick={() => handleOpenRequestModal(workspace.plan || 'professional', workspace.billingCycle || 'annual')}
                 className="w-full px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Secure Payment / Renew Plan</span>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Request Renewal</span>
               </button>
               <button
-                onClick={() => handleOpenSecurePaymentModal()}
+                onClick={() => handleOpenRequestModal()}
                 className="w-full px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Zap className="w-3.5 h-3.5 text-amber-300" />
-                <span>Select Monthly or Yearly Plan</span>
+                <span>Request Plan Change</span>
               </button>
             </div>
           </div>
@@ -546,11 +601,11 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
 
           <div className="pt-2">
             <button
-              onClick={() => handleOpenSecurePaymentModal(selectedTier, billingCycle)}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 mx-auto shadow-lg shadow-emerald-500/20 cursor-pointer transition transform hover:scale-[1.02]"
+              onClick={() => handleOpenRequestModal(selectedTier, billingCycle)}
+              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 mx-auto shadow-lg shadow-indigo-500/20 cursor-pointer transition"
             >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Launch Secure Payment Checkout</span>
+              <Send className="w-3.5 h-3.5" />
+              <span>Request Plan Change for Super Admin Approval</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -633,32 +688,55 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
                 </div>
 
                 <div className="mt-6 pt-4 border-t border-slate-800/80 space-y-2">
-                  <button
-                    onClick={() => handleOpenSecurePaymentModal(tierKey as SubscriptionPlanTier, billingCycle)}
-                    className={`w-full py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                      isCurrent
-                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/25'
-                        : tierKey === 'enterprise'
-                        ? 'bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-600 hover:to-indigo-700 text-white shadow-lg shadow-indigo-500/25'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/25'
-                    }`}
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>
-                      {isCurrent
-                        ? `Renew ${billingCycle === 'annual' ? 'Yearly' : 'Monthly'} (${formatINR(price)})`
-                        : `Pay & Subscribe (${billingCycle === 'annual' ? 'Yearly' : 'Monthly'})`}
-                    </span>
-                  </button>
+                  {(() => {
+                    const isSameCycle = (workspace.billingCycle || 'annual') === billingCycle;
+                    const isExactCurrent = isCurrent && isSameCycle;
+                    const isCycleSwitch = isCurrent && !isSameCycle;
+                    const isUpgradeTier = !isCurrent && plan.monthlyPrice > currentPlan.monthlyPrice;
+                    const isDowngradeTier = !isCurrent && plan.monthlyPrice < currentPlan.monthlyPrice;
+                    const Icon = isExactCurrent
+                      ? RefreshCw
+                      : isCycleSwitch
+                      ? Repeat
+                      : isUpgradeTier
+                      ? ArrowUpCircle
+                      : ArrowDownCircle;
+
+                    return (
+                      <button
+                        onClick={() => handleOpenRequestModal(tierKey as SubscriptionPlanTier, billingCycle)}
+                        className={`w-full py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-md ${
+                          isExactCurrent
+                            ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/20'
+                            : isDowngradeTier
+                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/20'
+                            : isUpgradeTier
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/20'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>
+                          {isExactCurrent
+                            ? `Request Renewal (${billingCycle === 'annual' ? 'Yearly' : 'Monthly'})`
+                            : isCycleSwitch
+                            ? `Switch to ${billingCycle === 'annual' ? 'Yearly' : 'Monthly'}`
+                            : isUpgradeTier
+                            ? `Request Upgrade`
+                            : `Request Downgrade`}
+                        </span>
+                      </button>
+                    );
+                  })()}
                   {!isCurrent && (
                     <button
                       onClick={() => {
                         setProratedTargetPlan(tierKey as SubscriptionPlanTier);
                         setShowProratedModal(true);
                       }}
-                      className="w-full py-1.5 rounded-lg text-[11px] font-semibold text-slate-400 hover:text-white hover:bg-slate-850 transition cursor-pointer flex items-center justify-center gap-1 border border-slate-800"
+                      className="w-full py-1.5 rounded-lg text-[11px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer flex items-center justify-center gap-1 border border-slate-800"
                     >
-                      <span>Prorated Upgrade Calculator</span>
+                      <span>Prorated Calculator</span>
                       <ArrowRight className="w-3 h-3" />
                     </button>
                   )}
@@ -934,18 +1012,100 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
         )}
       </div>
 
-      {/* ---------------- SECURE PAYMENT & CHECKOUT MODAL ---------------- */}
-      <SecurePaymentModal
-        isOpen={showSecurePaymentModal || showCheckoutModal}
-        onClose={() => {
-          setShowSecurePaymentModal(false);
-          setShowCheckoutModal(false);
-        }}
+      {/* ---------------- PLAN CHANGE REQUEST HISTORY ---------------- */}
+      {changeRequests.length > 0 && (
+        <div className="space-y-4">
+          <div>
+            <h3 className="text-base font-bold text-white">Plan Change & Approval Requests</h3>
+            <p className="text-xs text-slate-400">
+              Track upgrades, downgrades, cycle changes, and renewals submitted for Super Admin review.
+            </p>
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-slate-800">
+            <table className="w-full min-w-[680px] text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
+                  <th className="py-3 px-4">Date</th>
+                  <th className="py-3 px-3">Type</th>
+                  <th className="py-3 px-3">Requested Change</th>
+                  <th className="py-3 px-3 text-right">Est. Amount</th>
+                  <th className="py-3 px-3 text-center">Status</th>
+                  <th className="py-3 px-4">Admin Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 font-medium">
+                {changeRequests.map((req) => (
+                  <tr key={req.id} className="hover:bg-slate-800/30 transition">
+                    <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
+                      {new Date(req.createdAt).toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </td>
+                    <td className="py-3 px-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                          req.requestType === 'upgrade'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : req.requestType === 'downgrade'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                        }`}
+                      >
+                        {req.requestType.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-slate-200 whitespace-nowrap">
+                      {getPlanConfig(req.currentPlan, plans).name} ({req.currentBillingCycle}) →{' '}
+                      <strong className="text-white">
+                        {getPlanConfig(req.targetPlan, plans).name} ({req.targetBillingCycle})
+                      </strong>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono text-emerald-400">
+                      {formatINR(req.estimatedTotalPayable)}
+                    </td>
+                    <td className="py-3 px-3 text-center">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                          req.status === 'approved'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : req.status === 'rejected'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            : req.status === 'cancelled'
+                            ? 'bg-slate-800 text-slate-400 border-slate-700'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {req.status === 'rejected' && <XCircle className="w-3 h-3" />}
+                        {req.status === 'approved' && <CheckCircle2 className="w-3 h-3" />}
+                        {req.status === 'pending' && <Clock className="w-3 h-3" />}
+                        <span>{req.status}</span>
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-slate-400 text-[11px] max-w-xs truncate">
+                      {req.reviewNotes || req.notes || '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ---------------- PLAN CHANGE REQUEST MODAL (NO PAYMENT GATEWAY) ---------------- */}
+      <PlanChangeRequestModal
+        isOpen={showRequestModal}
+        onClose={() => setShowRequestModal(false)}
         workspace={workspace}
-        initialPlan={paymentModalPlan || checkoutTier}
-        initialCycle={paymentModalCycle || billingCycle}
+        initialPlan={requestModalPlan}
+        initialCycle={requestModalCycle}
         availablePlans={plans}
-        onPaymentSuccess={handleSecurePaymentSuccess}
+        requestedByEmail={user?.email || profile?.email || workspace.ownerEmail}
+        requestedByName={profile?.displayName || user?.displayName || workspace.ownerName}
+        hasPendingRequest={Boolean(pendingRequest)}
+        onRequestSubmitted={handleRequestSubmitted}
       />
 
       {/* Tax Invoice Modal */}
@@ -957,14 +1117,16 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
         />
       )}
 
-      {/* Prorated Upgrades & Downgrades Modal */}
+      {/* Prorated Plan Change Request Modal */}
       <ProratedUpgradeModal
         isOpen={showProratedModal}
         onClose={() => setShowProratedModal(false)}
         workspace={workspace}
         targetPlan={proratedTargetPlan}
         availablePlans={plans}
-        onUpgradeSuccess={handleProratedUpgradeSuccess}
+        requestedByEmail={user?.email || profile?.email || workspace.ownerEmail}
+        requestedByName={profile?.displayName || user?.displayName || workspace.ownerName}
+        onRequestSubmitted={handleProratedRequestSubmitted}
       />
     </div>
   );

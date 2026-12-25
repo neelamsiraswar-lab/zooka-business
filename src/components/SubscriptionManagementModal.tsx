@@ -46,6 +46,7 @@ import {
 } from '../db/subscriptions';
 import { getAllSubscriptionPlans } from '../db/subscriptionPlans';
 import { SubscriptionReceiptModal } from './SubscriptionReceiptModal';
+import { useDialog } from '../context/DialogContext';
 
 interface SubscriptionManagementModalProps {
   workspace: Workspace;
@@ -60,6 +61,7 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
   onUpdated,
   availablePlans,
 }) => {
+  const dialog = useDialog();
   const [currentWs, setCurrentWs] = useState<Workspace>(workspace);
   const [activeTab, setActiveTab] = useState<'overview' | 'change_plan' | 'invoices'>('overview');
   const [plansList, setPlansList] = useState<PlanTierConfig[]>(availablePlans || DEFAULT_BUILTIN_PLANS);
@@ -108,20 +110,27 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
 
   const statusMeta = getSubscriptionStatusMeta(currentWs.subscriptionStatus || currentWs.status);
   const daysMeta = getDaysRemaining(currentWs.currentPeriodEnd || currentWs.trialEndsAt);
-  const planConfig = getPlanConfig(currentWs.plan);
-  const costPreview = calculateSubscriptionCost(selectedPlan, selectedCycle);
+  const planConfig = getPlanConfig(currentWs.plan || 'professional', plansList);
+  const costPreview = calculateSubscriptionCost(selectedPlan, selectedCycle, plansList);
 
   // Handle Plan Change
   const handleSavePlanChange = async () => {
     try {
       setUpdatingPlan(true);
-      const updated = await updateSubscriptionPlan(currentWs.id, selectedPlan, selectedCycle);
+      const updated = await updateSubscriptionPlan(
+        currentWs.id,
+        selectedPlan,
+        selectedCycle,
+        currentWs.ownerEmail || 'nawarkuldeep@gmail.com',
+        plansList
+      );
       setCurrentWs(updated);
       onUpdated(updated);
+      dialog.toast.success(`Updated workspace plan to ${getPlanConfig(selectedPlan, plansList).name}.`);
       setActiveTab('overview');
     } catch (err: any) {
       console.error('Failed to change plan:', err);
-      alert(err.message || 'Failed to change plan');
+      dialog.toast.error(err.message || 'Failed to change plan');
     } finally {
       setUpdatingPlan(false);
     }
@@ -134,9 +143,10 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
       const updated = await extendSubscriptionPeriod(currentWs.id, days);
       setCurrentWs(updated);
       onUpdated(updated);
+      dialog.toast.success(`Extended subscription by +${days} days.`);
     } catch (err: any) {
       console.error('Failed to extend subscription:', err);
-      alert(err.message || 'Failed to extend subscription');
+      dialog.toast.error(err.message || 'Failed to extend subscription');
     } finally {
       setExtendingDays(null);
     }
@@ -149,9 +159,10 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
       const updated = await updateSubscriptionStatus(currentWs.id, newStatus);
       setCurrentWs(updated);
       onUpdated(updated);
+      dialog.toast.success(`Subscription status updated to ${newStatus.replace('_', ' ')}.`);
     } catch (err: any) {
       console.error('Failed to update status:', err);
-      alert(err.message || 'Failed to update status');
+      dialog.toast.error(err.message || 'Failed to update status');
     } finally {
       setStatusUpdating(false);
     }
@@ -169,11 +180,14 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
         paymentMethod: recordMethod,
         transactionReference: recordTxnRef.trim() || undefined,
         notes: recordNotes.trim() || undefined,
+        creatorEmail: currentWs.ownerEmail || 'nawarkuldeep@gmail.com',
+        availablePlans: plansList,
       });
 
-      const updatedInvoices = [newInvoice, ...invoices];
+      const updatedInvoices = [newInvoice, ...invoices.filter((i) => i.id !== newInvoice.id)];
       setInvoices(updatedInvoices);
 
+      const newPlanCfg = getPlanConfig(recordPlan, plansList);
       const updatedWs: Workspace = {
         ...currentWs,
         plan: recordPlan,
@@ -182,6 +196,8 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
         status: 'active',
         currentPeriodStart: newInvoice.periodStart || currentWs.currentPeriodStart,
         currentPeriodEnd: newInvoice.periodEnd || currentWs.currentPeriodEnd,
+        maxUsers: newPlanCfg.maxUsers ?? -1,
+        maxInvoicesPerMonth: newPlanCfg.maxInvoicesPerMonth ?? -1,
         subscriptionInvoices: updatedInvoices,
       };
       setCurrentWs(updatedWs);
@@ -191,9 +207,10 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
       setRecordTxnRef('');
       setRecordNotes('');
       setSelectedReceiptInvoice(newInvoice);
+      dialog.toast.success(`Recorded payment & generated invoice #${newInvoice.invoiceNumber}.`);
     } catch (err: any) {
       console.error('Failed to record subscription invoice:', err);
-      alert(err.message || 'Failed to record subscription payment');
+      dialog.toast.error(err.message || 'Failed to record subscription payment');
     } finally {
       setRecordingPayment(false);
     }
@@ -281,7 +298,7 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
                     <div className="flex items-center gap-2">
                       <span className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Active Plan</span>
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 uppercase">
-                        {currentWs.plan.toUpperCase()}
+                        {(currentWs.plan || 'professional').toUpperCase()}
                       </span>
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 capitalize">
                         {currentWs.billingCycle || 'annual'} billing
@@ -331,7 +348,7 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
                       className="bg-indigo-500 h-1.5 rounded-full"
                       style={{
                         width:
-                          planConfig.maxUsers === -1
+                          !planConfig.maxUsers || planConfig.maxUsers <= 0
                             ? '25%'
                             : `${Math.min(100, ((currentWs.membersCount || 1) / planConfig.maxUsers) * 100)}%`,
                       }}
@@ -355,7 +372,7 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
                       className="bg-emerald-500 h-1.5 rounded-full"
                       style={{
                         width:
-                          planConfig.maxInvoicesPerMonth === -1
+                          !planConfig.maxInvoicesPerMonth || planConfig.maxInvoicesPerMonth <= 0
                             ? '15%'
                             : `${Math.min(100, ((currentWs.invoicesCount || 0) / planConfig.maxInvoicesPerMonth) * 100)}%`,
                       }}
@@ -571,7 +588,7 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-xs text-slate-300">
                     <span className="font-semibold text-white">Tier Summary:</span>
-                    <span className="capitalize">{getPlanConfig(selectedPlan).name}</span>
+                    <span className="capitalize">{getPlanConfig(selectedPlan, plansList).name}</span>
                     <span>•</span>
                     <span className="capitalize">{selectedCycle} Cycle</span>
                   </div>
@@ -750,9 +767,9 @@ export const SubscriptionManagementModal: React.FC<SubscriptionManagementModalPr
                   onChange={(e) => setRecordMethod(e.target.value as any)}
                   className="w-full mt-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white"
                 >
+                  <option value="Manual Approval">Manual Approval (Super Admin)</option>
                   <option value="UPI">UPI (Google Pay / PhonePe / Paytm)</option>
                   <option value="Bank Transfer">NEFT / RTGS / IMPS Bank Transfer</option>
-                  <option value="Razorpay">Razorpay Payment Gateway</option>
                   <option value="Admin Grant">Super Admin Complimentary Grant</option>
                 </select>
               </div>

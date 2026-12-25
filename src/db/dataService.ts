@@ -1251,6 +1251,48 @@ export async function createPaymentVoucher(userId: number, data: any, optionalWo
     console.warn(`[createPaymentVoucher] Subcollection mirror error:`, subErr);
   }
 
+  let resolvedInvoiceNumber: string | null = data.invoiceNumber || null;
+
+  // Update linked invoice paidAmount & paymentStatus if invoiceId is provided
+  if (payment.invoiceId) {
+    try {
+      const invRef = db.collection(COLLECTIONS.INVOICES).doc(String(payment.invoiceId));
+      const invSnap = await invRef.get();
+      if (invSnap.exists) {
+        const inv = invSnap.data() as any;
+        if (!inv.workspaceId || inv.workspaceId === wsId) {
+          resolvedInvoiceNumber = resolvedInvoiceNumber || inv.invoiceNumber || null;
+          const grandVal = parseFloat(inv.grandTotal) || 0;
+          const prevPaid = parseFloat(inv.paidAmount) || 0;
+          const newPaid = Math.max(0, prevPaid + (parseFloat(payment.amount) || 0));
+          const newStatus = newPaid >= grandVal && grandVal > 0 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
+          const invUpdate = {
+            paidAmount: newPaid.toFixed(2),
+            paymentStatus: newStatus,
+            updatedAt: new Date().toISOString(),
+          };
+          await invRef.update(invUpdate);
+          try {
+            await db.collection(`workspaces/${wsId}/invoices`).doc(String(payment.invoiceId)).update(invUpdate);
+          } catch {
+            // subcollection mirror optional
+          }
+          if (resolvedInvoiceNumber && !payment.invoiceNumber) {
+            payment.invoiceNumber = resolvedInvoiceNumber;
+            await db.collection(COLLECTIONS.PAYMENTS).doc(String(paymentId)).update({ invoiceNumber: resolvedInvoiceNumber });
+            try {
+              await db.collection(`workspaces/${wsId}/payments`).doc(String(paymentId)).update({ invoiceNumber: resolvedInvoiceNumber });
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    } catch (invErr) {
+      console.warn('[createPaymentVoucher] Failed to update linked invoice payment status:', invErr);
+    }
+  }
+
   // Bump next receipt/payment counter in company profile
   try {
     const counterKey = payment.voucherType === 'receipt' ? 'nextReceiptNumber' : 'nextPaymentNumber';
@@ -1291,6 +1333,36 @@ export async function deletePaymentVoucher(paymentId: number, userId?: number, o
       await db.collection(`workspaces/${targetWsId}/payments`).doc(String(paymentId)).delete();
     } catch (subErr) {
       console.warn(`[deletePaymentVoucher] Subcollection delete error:`, subErr);
+    }
+  }
+
+  // Reverse linked invoice paidAmount & paymentStatus if this voucher settled an invoice
+  if (data.invoiceId && targetWsId) {
+    try {
+      const invRef = db.collection(COLLECTIONS.INVOICES).doc(String(data.invoiceId));
+      const invSnap = await invRef.get();
+      if (invSnap.exists) {
+        const inv = invSnap.data() as any;
+        if (!inv.workspaceId || inv.workspaceId === targetWsId) {
+          const grandVal = parseFloat(inv.grandTotal) || 0;
+          const prevPaid = parseFloat(inv.paidAmount) || 0;
+          const reversedPaid = Math.max(0, prevPaid - (parseFloat(data.amount) || 0));
+          const newStatus = reversedPaid >= grandVal && grandVal > 0 ? 'paid' : reversedPaid > 0 ? 'partial' : 'unpaid';
+          const invUpdate = {
+            paidAmount: reversedPaid.toFixed(2),
+            paymentStatus: newStatus,
+            updatedAt: new Date().toISOString(),
+          };
+          await invRef.update(invUpdate);
+          try {
+            await db.collection(`workspaces/${targetWsId}/invoices`).doc(String(data.invoiceId)).update(invUpdate);
+          } catch {
+            // subcollection mirror optional
+          }
+        }
+      }
+    } catch (invErr) {
+      console.warn('[deletePaymentVoucher] Failed to revert linked invoice payment status:', invErr);
     }
   }
   return data;

@@ -66,6 +66,7 @@ export const COLLECTIONS = {
   COUNTERS: 'counters',
   SUBSCRIPTION_PLANS: 'subscription_plans',
   SUBSCRIPTION_INVOICES: 'subscription_invoices',
+  SUBSCRIPTION_CHANGE_REQUESTS: 'subscription_change_requests',
   PLATFORM_SETTINGS: 'platform_settings',
   SYSTEM_PERSONAS: 'system_personas',
   ARCHITECTURAL_PILLARS: 'architectural_pillars',

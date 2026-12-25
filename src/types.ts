@@ -76,6 +76,9 @@ export interface SubscriptionPlan {
   updatedAt?: string;
 }
 
+export type SubscriptionChangeRequestType = 'upgrade' | 'downgrade' | 'renewal' | 'cycle_change';
+export type SubscriptionChangeRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
 export interface SubscriptionInvoice {
   id: string;
   workspaceId: string;
@@ -88,12 +91,44 @@ export interface SubscriptionInvoice {
   taxAmount: number;
   totalAmount: number;
   status: 'paid' | 'pending' | 'failed' | 'refunded';
-  paymentMethod: 'UPI' | 'Razorpay' | 'Bank Transfer' | 'Card' | 'Admin Grant';
+  paymentMethod: 'UPI' | 'Bank Transfer' | 'Admin Grant' | 'Manual Approval' | 'Razorpay' | 'Card';
   transactionReference?: string;
   periodStart: string;
   periodEnd: string;
   notes?: string;
   pdfUrl?: string;
+}
+
+export interface SubscriptionChangeRequest {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  businessName: string;
+  gstin?: string;
+  requestedByEmail: string;
+  requestedByName?: string;
+  currentPlan: SubscriptionPlanTier;
+  currentBillingCycle: SubscriptionBillingCycle;
+  targetPlan: SubscriptionPlanTier;
+  targetBillingCycle: SubscriptionBillingCycle;
+  requestType: SubscriptionChangeRequestType;
+  status: SubscriptionChangeRequestStatus;
+  currentPlanAmount: number;
+  targetPlanAmount: number;
+  estimatedProratedBase: number;
+  estimatedGstAmount: number;
+  estimatedTotalPayable: number;
+  estimatedCreditRollover: number;
+  daysRemaining: number;
+  paymentReference?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt?: string;
+  reviewedByEmail?: string;
+  reviewNotes?: string;
+  generatedInvoiceId?: string;
+  generatedInvoiceNumber?: string;
 }
 
 export interface RenewalReminderLog {

@@ -19,9 +19,12 @@ import {
   Dices,
   Sparkles,
   Crown,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { CompanyProfile } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { ROLE_CONFIG, UserRole, isSuperAdmin } from '../lib/permissions';
 import { updateUserProfile } from '../db/users';
 import { SessionSecurityModal } from './SessionSecurityModal';
@@ -64,6 +67,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onPlaceOfSupplyClick,
 }) => {
   const { logout, refreshProfile, lockSession, isSuperAdminElevated } = useAuth();
+  const { isDark, toggleTheme } = useTheme();
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showUserMenu, setShowUserMenu] = useState<boolean>(false);
   const [showSessionSecurityModal, setShowSessionSecurityModal] = useState<boolean>(false);
@@ -267,6 +271,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <span className="hidden sm:inline">{dataLoading ? 'Syncing...' : 'Sync Books'}</span>
         </button>
 
+        {/* Dark / Light Theme Toggle */}
+        <button
+          type="button"
+          id="header-theme-toggle-btn"
+          onClick={toggleTheme}
+          aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+          title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900/60 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-amber-400 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition"
+        >
+          {isDark ? (
+            <Sun className="w-3.5 h-3.5 text-amber-400" />
+          ) : (
+            <Moon className="w-3.5 h-3.5 text-indigo-400" />
+          )}
+          <span className="hidden md:inline">{isDark ? 'Light' : 'Dark'}</span>
+        </button>
+
         {/* User Profile Chip & Account Details Menu */}
         <div className="relative" ref={userMenuRef}>
           <button
@@ -369,6 +390,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
               {/* Security & Session Actions */}
               <div className="pt-1 space-y-1 border-t border-slate-800/80">
+                <button
+                  type="button"
+                  id="header-menu-theme-toggle-btn"
+                  onClick={toggleTheme}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer text-xs font-medium flex items-center justify-between transition"
+                >
+                  <div className="flex items-center gap-2">
+                    {isDark ? (
+                      <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5 text-indigo-400" />
+                    )}
+                    <span>Appearance</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 font-medium">
+                    {isDark ? 'Dark' : 'Light'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   id="header-menu-session-security-btn"

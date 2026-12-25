@@ -334,6 +334,43 @@
       },
       "required": ["workspaceId", "invoiceNumber", "plan", "totalAmount", "status"]
     },
+    "SubscriptionChangeRequest": {
+      "title": "SubscriptionChangeRequest",
+      "description": "Workspace subscription upgrade, downgrade, cycle change, or renewal request awaiting Super Admin approval",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "workspaceName": { "type": "string", "maxLength": 256 },
+        "businessName": { "type": "string", "maxLength": 256 },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "requestedByEmail": { "type": "string", "maxLength": 256 },
+        "requestedByName": { "type": "string", "maxLength": 128 },
+        "currentPlan": { "type": "string", "maxLength": 64 },
+        "currentBillingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "targetPlan": { "type": "string", "maxLength": 64 },
+        "targetBillingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "requestType": { "type": "string", "enum": ["upgrade", "downgrade", "renewal", "cycle_change"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "currentPlanAmount": { "type": "number" },
+        "targetPlanAmount": { "type": "number" },
+        "estimatedProratedBase": { "type": "number" },
+        "estimatedGstAmount": { "type": "number" },
+        "estimatedTotalPayable": { "type": "number" },
+        "estimatedCreditRollover": { "type": "number" },
+        "daysRemaining": { "type": "number" },
+        "paymentReference": { "type": "string", "maxLength": 256 },
+        "notes": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "reviewedAt": { "type": "string" },
+        "reviewedByEmail": { "type": "string", "maxLength": 256 },
+        "reviewNotes": { "type": "string", "maxLength": 2048 },
+        "generatedInvoiceId": { "type": "string", "maxLength": 128 },
+        "generatedInvoiceNumber": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["workspaceId", "currentPlan", "targetPlan", "requestType", "status", "requestedByEmail"]
+    },
     "SubscriptionPlan": {
       "title": "SubscriptionPlan",
       "description": "Subscription plan tier configuration with custom pricing, quotas, limits, and feature sets",
@@ -519,6 +556,10 @@
     "/subscription_invoices/{invoiceId}": {
       "schema": "SubscriptionInvoice",
       "description": "Tax invoices for platform workspace subscription renewals"
+    },
+    "/subscription_change_requests/{requestId}": {
+      "schema": "SubscriptionChangeRequest",
+      "description": "Workspace plan upgrade, downgrade, cycle change, and renewal requests awaiting Super Admin approval"
     },
     "/users/{userId}": {
       "schema": "User",

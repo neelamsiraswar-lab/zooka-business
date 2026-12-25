@@ -39,7 +39,10 @@ import {
   PhoneCall,
   Phone,
   MapPin,
+  Sun,
+  Moon,
 } from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
 
 import { createWorkspace } from '../db/workspaces';
 import { INDIAN_STATES } from '../data/indianStates';
@@ -75,6 +78,7 @@ export const LoginView: React.FC = () => {
     error,
     clearError,
   } = useAuth();
+  const { isDark, toggleTheme } = useTheme();
 
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
 
@@ -626,6 +630,23 @@ export const LoginView: React.FC = () => {
               <a href="#faq-section" className="hover:text-white transition">FAQs</a>
             )}
           </nav>
+
+          {/* Theme Toggle */}
+          <button
+            type="button"
+            id="btn-header-theme-toggle"
+            onClick={toggleTheme}
+            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/60 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-amber-400 text-xs font-medium transition cursor-pointer shadow-sm active:scale-95 whitespace-nowrap"
+          >
+            {isDark ? (
+              <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            )}
+            <span className="hidden sm:inline">{isDark ? 'Light' : 'Dark'}</span>
+          </button>
 
           {/* Super Admin Login Action */}
           <button

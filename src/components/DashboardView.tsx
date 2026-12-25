@@ -802,15 +802,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onMigrationComplete={onRefresh}
       />
 
-      {/* Prorated Upgrades / Downgrades Modal */}
+      {/* Prorated Plan Change Request Modal */}
       <ProratedUpgradeModal
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
         workspace={workspace || null}
-        onUpgradeSuccess={(updatedWs) => {
-          if (onWorkspaceUpdated) {
-            onWorkspaceUpdated(updatedWs);
-          }
+        onRequestSubmitted={() => {
           onRefresh();
         }}
       />

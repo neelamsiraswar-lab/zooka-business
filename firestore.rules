@@ -115,6 +115,22 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    // Subscription Change Requests: Upgrade/downgrade/renewal approval queue
+    match /subscription_change_requests/{requestId} {
+      allow read, delete: if true;
+      allow create: if isValidId(requestId)
+        && incoming().keys().hasAll(['workspaceId', 'currentPlan', 'targetPlan', 'requestType', 'status', 'requestedByEmail'])
+        && incoming().workspaceId is string && incoming().workspaceId.size() > 0 && incoming().workspaceId.size() <= 128
+        && incoming().currentPlan is string && incoming().currentPlan.size() > 0 && incoming().currentPlan.size() <= 64
+        && incoming().targetPlan is string && incoming().targetPlan.size() > 0 && incoming().targetPlan.size() <= 64
+        && incoming().requestedByEmail is string && incoming().requestedByEmail.size() > 0 && incoming().requestedByEmail.size() <= 256
+        && incoming().requestType in ['upgrade', 'downgrade', 'renewal', 'cycle_change']
+        && incoming().status in ['pending', 'approved', 'rejected', 'cancelled'];
+      allow update: if isValidId(requestId)
+        && incoming().requestType in ['upgrade', 'downgrade', 'renewal', 'cycle_change']
+        && incoming().status in ['pending', 'approved', 'rejected', 'cancelled'];
+    }
+
     // Public Showcase & Platform Information
     match /platform_settings/{settingId} {
       allow read, write: if true;
