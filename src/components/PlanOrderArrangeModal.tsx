@@ -20,6 +20,7 @@ import {
 import { PlanTierConfig, formatINR } from '../data/subscriptionPlans';
 import { reorderSubscriptionPlans, resetSubscriptionPlansOrder } from '../db/subscriptionPlans';
 import { useDialog } from '../context/DialogContext';
+import { FullScreenButton } from './FullScreenButton';
 
 interface PlanOrderArrangeModalProps {
   isOpen: boolean;
@@ -44,7 +45,7 @@ export const PlanOrderArrangeModal: React.FC<PlanOrderArrangeModalProps> = ({
   const [hasChanges, setHasChanges] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !hasChanges) {
       // Sort incoming plans by their existing order
       const sorted = [...plans].sort((a, b) => {
         const orderA = a.order !== undefined && a.order !== null ? a.order : 999;
@@ -53,9 +54,11 @@ export const PlanOrderArrangeModal: React.FC<PlanOrderArrangeModalProps> = ({
         return (a.monthlyPrice || 0) - (b.monthlyPrice || 0);
       });
       setOrderedPlans(sorted);
+    }
+    if (!isOpen) {
       setHasChanges(false);
     }
-  }, [isOpen, plans]);
+  }, [isOpen, plans, hasChanges]);
 
   if (!isOpen) return null;
 
@@ -130,9 +133,8 @@ export const PlanOrderArrangeModal: React.FC<PlanOrderArrangeModalProps> = ({
       const orderedIds = orderedPlans.map((p) => p.id);
       const updated = await reorderSubscriptionPlans(orderedIds, currentUserId, currentUserEmail);
       
-      // Notify parent and broadcast event for immediate synchronization
+      // Notify parent (reorderSubscriptionPlans already broadcasts updated plans with detail)
       onOrderSaved(updated);
-      window.dispatchEvent(new CustomEvent('subscription_plans_updated'));
 
       dialog.toast.success(
         `Display order for ${orderedPlans.length} subscription plans successfully updated and published to landing page!`
@@ -171,13 +173,16 @@ export const PlanOrderArrangeModal: React.FC<PlanOrderArrangeModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <FullScreenButton mode="modal" />
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Live sync banner */}

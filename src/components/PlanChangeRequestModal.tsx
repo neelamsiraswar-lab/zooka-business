@@ -67,7 +67,7 @@ export const PlanChangeRequestModal: React.FC<PlanChangeRequestModalProps> = ({
   useEffect(() => {
     if (availablePlans && availablePlans.length > 0) {
       setPlansList(availablePlans);
-    } else {
+    } else if (isOpen) {
       getAllSubscriptionPlans()
         .then((res) => {
           if (res && res.length > 0) setPlansList(res);
@@ -75,13 +75,14 @@ export const PlanChangeRequestModal: React.FC<PlanChangeRequestModalProps> = ({
         .catch(console.warn);
     }
 
-    const handlePlansUpdated = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail) && e.detail.length > 0) {
-        setPlansList(e.detail);
+    const handlePlansUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        setPlansList(detail);
       }
     };
-    window.addEventListener('subscription_plans_updated', handlePlansUpdated);
-    return () => window.removeEventListener('subscription_plans_updated', handlePlansUpdated);
+    window.addEventListener('subscription_plans_updated', handlePlansUpdated as EventListener);
+    return () => window.removeEventListener('subscription_plans_updated', handlePlansUpdated as EventListener);
   }, [availablePlans, isOpen]);
 
   const [selectedPlanTier, setSelectedPlanTier] = useState<SubscriptionPlanTier>(

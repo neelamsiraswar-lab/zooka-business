@@ -119,75 +119,110 @@ export const WorkspaceSubscriptionView: React.FC<WorkspaceSubscriptionViewProps>
     }
   };
 
-  // Fetch active workspace if not provided as prop
-  useEffect(() => {
-    const fetchCurrent = async () => {
-      try {
-        const [list, fetchedPlans] = await Promise.all([
-          getAllWorkspaces(),
-          getAllSubscriptionPlans(),
-        ]);
-        if (fetchedPlans && fetchedPlans.length > 0) {
-          setPlans(fetchedPlans);
-        }
-        if (!propWorkspace) {
-          const activeId = getActiveWorkspaceId();
-          const current = list.find((w) => w.id === activeId) || list[0];
-          setWorkspace(current || null);
-          if (current) {
-            setSelectedTier(current.plan || 'professional');
-            setBillingCycle(current.billingCycle || 'annual');
-            setReminderEmail(current.renewalReminderEmail || current.ownerEmail || current.email || '');
-            setAutoReminderEnabled(current.autoRenewReminderEnabled ?? true);
-            await loadWorkspaceRequests(current.id);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load active workspace subscription:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
+  const propWsId = propWorkspace?.id;
+  const propWsPlan = propWorkspace?.plan;
+  const propWsCycle = propWorkspace?.billingCycle;
+  const propWsSubStatus = propWorkspace?.subscriptionStatus;
+  const propWsPeriodEnd = propWorkspace?.currentPeriodEnd;
 
-    if (!propWorkspace) {
-      setLoading(true);
-      fetchCurrent();
-    } else {
+  const fetchWorkspaceSubscription = async () => {
+    setLoading(true);
+    try {
+      const [list, fetchedPlans] = await Promise.all([
+        getAllWorkspaces(),
+        getAllSubscriptionPlans(),
+      ]);
+      if (fetchedPlans && fetchedPlans.length > 0) {
+        setPlans(fetchedPlans);
+      }
+      if (!propWsId) {
+        const activeId = getActiveWorkspaceId();
+        const current = list.find((w) => w.id === activeId) || list[0] || null;
+        setWorkspace(current);
+        if (current) {
+          setSelectedTier(current.plan || 'professional');
+          setBillingCycle(current.billingCycle || 'annual');
+          setReminderEmail(current.renewalReminderEmail || current.ownerEmail || current.email || '');
+          setAutoReminderEnabled(current.autoRenewReminderEnabled ?? true);
+          await loadWorkspaceRequests(current.id);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load active workspace subscription:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Fetch active workspace & plans using stable primitive dependencies
+  useEffect(() => {
+    if (!propWsId) {
+      fetchWorkspaceSubscription();
+      return;
+    }
+
+    if (propWorkspace) {
       setWorkspace(propWorkspace);
       setSelectedTier(propWorkspace.plan || 'professional');
       setBillingCycle(propWorkspace.billingCycle || 'annual');
       setReminderEmail(propWorkspace.renewalReminderEmail || propWorkspace.ownerEmail || propWorkspace.email || '');
       setAutoReminderEnabled(propWorkspace.autoRenewReminderEnabled ?? true);
+      setLoading(false);
       loadWorkspaceRequests(propWorkspace.id);
-      getAllSubscriptionPlans().then((p) => {
-        if (p && p.length > 0) setPlans(p);
-      }).catch(console.error);
+      getAllSubscriptionPlans()
+        .then((p) => {
+          if (p && p.length > 0) setPlans(p);
+        })
+        .catch(console.error);
     }
+  }, [propWsId, propWsPlan, propWsCycle, propWsSubStatus, propWsPeriodEnd]);
 
-    const handlePlansUpdated = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail) && e.detail.length > 0) {
-        setPlans(e.detail);
+  // Listen to live plan catalog & request updates once
+  useEffect(() => {
+    const handlePlansUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        setPlans(detail);
       }
     };
     const handleRequestsUpdated = () => {
-      const targetId = propWorkspace?.id || getActiveWorkspaceId();
+      const targetId = propWsId || getActiveWorkspaceId();
       if (targetId) {
         loadWorkspaceRequests(targetId);
       }
     };
-    window.addEventListener('subscription_plans_updated', handlePlansUpdated);
+    window.addEventListener('subscription_plans_updated', handlePlansUpdated as EventListener);
     window.addEventListener('subscription_requests_updated', handleRequestsUpdated);
     return () => {
-      window.removeEventListener('subscription_plans_updated', handlePlansUpdated);
+      window.removeEventListener('subscription_plans_updated', handlePlansUpdated as EventListener);
       window.removeEventListener('subscription_requests_updated', handleRequestsUpdated);
     };
-  }, [propWorkspace]);
+  }, [propWsId]);
 
-  if (loading || !workspace) {
+  if (loading) {
     return (
       <div className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
         <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
         <span>Loading subscription records...</span>
+      </div>
+    );
+  }
+
+  if (!workspace) {
+    return (
+      <div className="p-8 rounded-2xl bg-slate-900 border border-slate-800 text-center space-y-3">
+        <p className="text-sm font-semibold text-white">No Active Workspace Found</p>
+        <p className="text-xs text-slate-400">
+          Select or create a workspace to view subscription plans and request upgrades or renewals.
+        </p>
+        <button
+          type="button"
+          onClick={fetchWorkspaceSubscription}
+          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Retry Loading</span>
+        </button>
       </div>
     );
   }

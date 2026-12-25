@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { PlanTierConfig, PLAN_COLOR_PRESETS, DEFAULT_BUILTIN_PLANS, formatINR } from '../data/subscriptionPlans';
 import { useDialog } from '../context/DialogContext';
+import { FullScreenButton } from './FullScreenButton';
 
 interface PlanEditorModalProps {
   isOpen: boolean;
@@ -247,12 +248,16 @@ export const PlanEditorModal: React.FC<PlanEditorModalProps> = ({
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <FullScreenButton mode="modal" />
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Content Form */}
@@ -442,7 +447,7 @@ export const PlanEditorModal: React.FC<PlanEditorModalProps> = ({
                       />
                     </div>
                     <span className="text-[10px] text-slate-400 mt-1 block">
-                      + 18% GST = {formatINR(Math.round(monthlyPrice * 1.18))} / month
+                      + 18% GST = {formatINR(Math.round((Number(monthlyPrice) || 0) * 1.18))} / month
                     </span>
                   </div>
 
@@ -466,7 +471,7 @@ export const PlanEditorModal: React.FC<PlanEditorModalProps> = ({
                     </div>
                     <div className="flex items-center justify-between mt-1.5 flex-wrap gap-1">
                       <span className="text-[10px] text-emerald-400">
-                        ≈ {formatINR(Math.round(annualPrice / 12))}/mo {annualSavings > 0 ? `(Save ${savingsPct}%)` : '(12 months standard)'}
+                        ≈ {formatINR(Math.round((Number(annualPrice) || 0) / 12))}/mo {annualSavings > 0 ? `(Save ${savingsPct}%)` : '(12 months standard)'}
                       </span>
                       {numMonthly > 0 && (
                         <div className="flex items-center gap-1">

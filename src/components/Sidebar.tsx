@@ -57,7 +57,7 @@ export type NavTab =
   | 'reports'
   | 'settings';
 
-export type SuperAdminSubTab = 'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'homepage' | 'audit' | 'analytics' | 'profile';
+export type SuperAdminSubTab = 'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'faqs' | 'homepage' | 'audit' | 'analytics' | 'profile';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -184,7 +184,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       mounted = false;
       window.removeEventListener('customer_reviews_updated', handleReviewsUpdate);
     };
-  }, [activeTab, activeWorkspace]);
+  }, [activeTab, activeWorkspace?.id]);
 
   const navItems: NavItemConfig[] = [
     {

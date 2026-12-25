@@ -27,6 +27,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { useDialog } from '../context/DialogContext';
+import { FullScreenButton } from './FullScreenButton';
 
 interface SuperAdminApprovalQueueProps {
   requests: SubscriptionChangeRequest[];
@@ -282,11 +283,11 @@ export const SuperAdminApprovalQueue: React.FC<SuperAdminApprovalQueueProps> = (
                     </span>
                     <span className="text-slate-600">•</span>
                     <span className="font-mono text-emerald-400 font-semibold">
-                      Est. {formatINR(req.estimatedTotalPayable)}
+                      Est. {formatINR(Number(req.estimatedTotalPayable) || 0)}
                     </span>
-                    {req.estimatedCreditRollover > 0 && (
+                    {(Number(req.estimatedCreditRollover) || 0) > 0 && (
                       <span className="text-[11px] text-amber-300 font-mono">
-                        (Credit rollover: {formatINR(req.estimatedCreditRollover)})
+                        (Credit rollover: {formatINR(Number(req.estimatedCreditRollover) || 0)})
                       </span>
                     )}
                   </div>
@@ -295,11 +296,13 @@ export const SuperAdminApprovalQueue: React.FC<SuperAdminApprovalQueueProps> = (
                     <span>By: {req.requestedByEmail}</span>
                     <span>
                       Requested:{' '}
-                      {new Date(req.createdAt).toLocaleDateString('en-IN', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                      })}
+                      {req.createdAt
+                        ? new Date(req.createdAt).toLocaleDateString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })
+                        : '—'}
                     </span>
                     {req.gstin && <span className="font-mono">GSTIN: {req.gstin}</span>}
                     {req.paymentReference && (
@@ -372,13 +375,16 @@ export const SuperAdminApprovalQueue: React.FC<SuperAdminApprovalQueueProps> = (
                   </strong>
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setApprovingReq(null)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <FullScreenButton mode="modal" />
+                <button
+                  type="button"
+                  onClick={() => setApprovingReq(null)}
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleConfirmApprove} className="space-y-4 text-xs">
@@ -485,13 +491,16 @@ export const SuperAdminApprovalQueue: React.FC<SuperAdminApprovalQueueProps> = (
                   Decline request from <strong className="text-white">{rejectingReq.businessName}</strong>. Their current plan remains unchanged.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setRejectingReq(null)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <FullScreenButton mode="modal" />
+                <button
+                  type="button"
+                  onClick={() => setRejectingReq(null)}
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleConfirmReject} className="space-y-4 text-xs">

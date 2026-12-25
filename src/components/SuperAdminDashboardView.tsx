@@ -108,8 +108,8 @@ interface SuperAdminDashboardViewProps {
   onSwitchWorkspace?: (workspace: Workspace) => void;
   onNavigateToTab?: (tab: string) => void;
   hasEnteredWorkspace?: boolean;
-  activeViewTab?: 'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'homepage' | 'audit' | 'analytics' | 'profile';
-  onViewTabChange?: (tab: 'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'homepage' | 'audit' | 'analytics' | 'profile') => void;
+  activeViewTab?: 'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'faqs' | 'homepage' | 'audit' | 'analytics' | 'profile';
+  onViewTabChange?: (tab: 'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'faqs' | 'homepage' | 'audit' | 'analytics' | 'profile') => void;
 }
 
 export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = ({
@@ -146,6 +146,11 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
   const setDashboardViewTab = (
     tab: 'home' | 'workspaces' | 'subscriptions' | 'catalog' | 'pillars' | 'badges' | 'reviews' | 'faqs' | 'homepage' | 'audit' | 'analytics' | 'profile'
   ) => {
+    // Clear any transient modal overlays when navigating between Super Admin tabs
+    setSubManagingWorkspace(null);
+    setPlanEditorModalOpen(false);
+    setPlanOrderModalOpen(false);
+    setPlanToDelete(null);
     setInternalDashboardViewTab(tab);
     onViewTabChange?.(tab);
   };
@@ -342,7 +347,13 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     const handleReviewsUpdate = () => {
       loadReviews();
     };
-    const handlePlansUpdate = () => {
+    const handlePlansUpdate = (e?: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        setPlans(detail);
+        setPlansLoading(false);
+        return;
+      }
       loadPlans();
     };
     const handleBadgesUpdate = () => {
@@ -361,7 +372,7 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     window.addEventListener('refresh-super-admin', handleSuperAdminRefresh as EventListener);
     window.addEventListener('architectural_pillars_updated', handlePillarsUpdate);
     window.addEventListener('customer_reviews_updated', handleReviewsUpdate);
-    window.addEventListener('subscription_plans_updated', handlePlansUpdate);
+    window.addEventListener('subscription_plans_updated', handlePlansUpdate as EventListener);
     window.addEventListener('feature_badges_updated', handleBadgesUpdate);
     window.addEventListener('homepage_sections_updated', handleHomepageSectionsUpdate);
     window.addEventListener('homepage_faqs_updated', handleFaqsUpdate);
@@ -370,7 +381,7 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
       window.removeEventListener('refresh-super-admin', handleSuperAdminRefresh as EventListener);
       window.removeEventListener('architectural_pillars_updated', handlePillarsUpdate);
       window.removeEventListener('customer_reviews_updated', handleReviewsUpdate);
-      window.removeEventListener('subscription_plans_updated', handlePlansUpdate);
+      window.removeEventListener('subscription_plans_updated', handlePlansUpdate as EventListener);
       window.removeEventListener('feature_badges_updated', handleBadgesUpdate);
       window.removeEventListener('homepage_sections_updated', handleHomepageSectionsUpdate);
       window.removeEventListener('homepage_faqs_updated', handleFaqsUpdate);
@@ -384,7 +395,6 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
       const adminEmail = profile?.email || user?.email || 'admin@platform.com';
       const updated = await moveSubscriptionPlanOrder(planId, direction, adminId, adminEmail);
       setPlans(updated);
-      window.dispatchEvent(new CustomEvent('subscription_plans_updated'));
       dialog.toast.success('Subscription plan presentation position updated successfully');
     } catch (err: any) {
       console.error('Failed to move plan:', err);
@@ -431,7 +441,6 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
       const created = await createSubscriptionPlan(planData as any, adminId, adminEmail);
       dialog.toast.success(`Plan "${created.name}" created and published`);
     }
-    window.dispatchEvent(new CustomEvent('subscription_plans_updated'));
     await loadPlans();
   };
 
@@ -479,7 +488,6 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
       setPlanToDelete(null);
       setDeleteConfirmationSlug('');
       setDeleteAdminAuthorized(false);
-      window.dispatchEvent(new CustomEvent('subscription_plans_updated'));
       await loadPlans();
       await loadAuditLogs();
     } catch (err: any) {
@@ -499,7 +507,6 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
         profile?.email || user?.email || 'admin@platform.com'
       );
       dialog.toast.success(`Plan "${p.name}" is now ${nextStatus}`);
-      window.dispatchEvent(new CustomEvent('subscription_plans_updated'));
       await loadPlans();
     } catch (err: any) {
       dialog.toast.error(err.message || 'Failed to update plan status');
@@ -725,11 +732,11 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     const q = searchQuery.toLowerCase().trim();
     const matchesQuery =
       !q ||
-      ws.name.toLowerCase().includes(q) ||
-      ws.businessName.toLowerCase().includes(q) ||
-      ws.gstin.toLowerCase().includes(q) ||
-      ws.ownerEmail.toLowerCase().includes(q) ||
-      ws.stateName.toLowerCase().includes(q);
+      (ws.name || '').toLowerCase().includes(q) ||
+      (ws.businessName || '').toLowerCase().includes(q) ||
+      (ws.gstin || '').toLowerCase().includes(q) ||
+      (ws.ownerEmail || '').toLowerCase().includes(q) ||
+      (ws.stateName || '').toLowerCase().includes(q);
 
     const matchesStatus = statusFilter === 'all' || ws.status === statusFilter;
     const matchesPlan = planFilter === 'all' || ws.plan === planFilter;
@@ -747,8 +754,11 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
     const isSuspended = w.status === 'suspended' || w.subscriptionStatus === 'suspended';
     if (isSuspended) return sum;
     const plan = getPlanConfig(w.plan, plans);
-    const monthlyRate = w.billingCycle === 'annual' ? plan.monthlyEquivalentAnnual : plan.monthlyPrice;
-    return sum + monthlyRate;
+    const monthlyRate =
+      w.billingCycle === 'annual'
+        ? (plan.monthlyEquivalentAnnual ?? Math.round((plan.annualPrice || 0) / 12))
+        : (plan.monthlyPrice || 0);
+    return sum + (Number(monthlyRate) || 0);
   }, 0);
   const totalARR = totalMRR * 12;
 
@@ -1725,19 +1735,19 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
                             <div className="p-2 rounded-lg bg-slate-950/40 border border-slate-800 flex items-center justify-between">
                               <span className="text-slate-400 text-[11px]">Invoices/Mo</span>
                               <span className="font-bold text-white">
-                                {p.maxInvoicesPerMonth === -1 ? 'Unlimited' : `${p.maxInvoicesPerMonth.toLocaleString()}`}
+                                {(p.maxInvoicesPerMonth ?? -1) === -1 ? 'Unlimited' : `${Number(p.maxInvoicesPerMonth ?? 0).toLocaleString()}`}
                               </span>
                             </div>
                             <div className="p-2 rounded-lg bg-slate-950/40 border border-slate-800 flex items-center justify-between">
                               <span className="text-slate-400 text-[11px]">Ledgers</span>
                               <span className="font-bold text-white">
-                                {p.maxLedgers === -1 ? 'Unlimited' : `${p.maxLedgers.toLocaleString()}`}
+                                {(p.maxLedgers ?? -1) === -1 ? 'Unlimited' : `${Number(p.maxLedgers ?? 0).toLocaleString()}`}
                               </span>
                             </div>
                             <div className="p-2 rounded-lg bg-slate-950/40 border border-slate-800 flex items-center justify-between">
                               <span className="text-slate-400 text-[11px]">Branches</span>
                               <span className="font-bold text-white">
-                                {p.maxBranches === -1 ? 'Unlimited' : `${p.maxBranches}`}
+                                {(p.maxBranches ?? -1) === -1 ? 'Unlimited' : `${p.maxBranches}`}
                               </span>
                             </div>
                           </div>
@@ -1749,15 +1759,15 @@ export const SuperAdminDashboardView: React.FC<SuperAdminDashboardViewProps> = (
                             Included Capabilities
                           </div>
                           <ul className="space-y-1.5 text-xs text-slate-300">
-                            {p.features.slice(0, 4).map((feat, idx) => (
+                            {(Array.isArray(p.features) ? p.features : []).slice(0, 4).map((feat, idx) => (
                               <li key={idx} className="flex items-start gap-2 text-[11px]">
                                 <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0 mt-0.5" />
                                 <span className="line-clamp-1">{feat}</span>
                               </li>
                             ))}
-                            {p.features.length > 4 && (
+                            {(Array.isArray(p.features) ? p.features : []).length > 4 && (
                               <li className="text-[10px] text-slate-500 pl-5.5">
-                                + {p.features.length - 4} more features configured
+                                + {(Array.isArray(p.features) ? p.features : []).length - 4} more features configured
                               </li>
                             )}
                           </ul>

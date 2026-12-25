@@ -6,6 +6,7 @@ import { PartyMatchSelector } from './PartyMatchSelector';
 import { AppSelect } from './AppSelect';
 import { SkeletonInvoiceView } from './SkeletonLoaders';
 import { HsnAutoSuggestSelector } from './HsnAutoSuggestSelector';
+import { ProductSearchSelector } from './ProductSearchSelector';
 import { inferCategoryFromItem } from '../data/hsnCategories';
 import { getAvailableMonths, getMonthBounds } from '../utils/datePeriodUtils';
 import { FullScreenButton } from './FullScreenButton';
@@ -234,12 +235,18 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({
       return false;
     }
     if (searchTerm) {
-      const q = searchTerm.toLowerCase();
+      const q = searchTerm.toLowerCase().trim();
       const matchNumber = inv.invoiceNumber.toLowerCase().includes(q);
       const matchParty = inv.partyName.toLowerCase().includes(q);
       const matchGstin = inv.partyGstin?.toLowerCase().includes(q);
       const matchSaleType = inv.saleType?.toLowerCase().includes(q);
-      return matchNumber || matchParty || matchGstin || !!matchSaleType;
+      const matchProduct = Array.isArray(inv.items) && inv.items.some((item) =>
+        (item.itemName || '').toLowerCase().includes(q) ||
+        (item.hsnCode || '').toLowerCase().includes(q) ||
+        (item.description || '').toLowerCase().includes(q) ||
+        (item.serialNumber || '').toLowerCase().includes(q)
+      );
+      return matchNumber || matchParty || matchGstin || !!matchSaleType || matchProduct;
     }
     return true;
   });
@@ -524,12 +531,46 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({
         warranty: item.defaultWarranty || updated[index].warranty || '',
         hsnCode: item.hsnCode,
         unit: item.unit,
-        rate: voucherType === 'sales' ? parseFloat(item.sellingPrice) : parseFloat(item.purchasePrice),
-        gstRate: parseFloat(item.gstRate),
+        rate: voucherType === 'sales' ? parseFloat(item.sellingPrice) || 0 : parseFloat(item.purchasePrice) || 0,
+        gstRate: parseFloat(item.gstRate) || 0,
         isTaxInclusive: taxMode === 'inclusive',
+      };
+    } else if (!selectedItemId) {
+      updated[index] = {
+        ...updated[index],
+        itemId: undefined,
       };
     }
     setItems(updated);
+  };
+
+  const handleQuickAddProduct = (item: InventoryItem) => {
+    const itemCategory = item.category || inferCategoryFromItem(item.name, item.description, item.hsnCode);
+    const newRow = {
+      itemId: String(item.id),
+      itemName: item.name,
+      category: itemCategory,
+      description: item.description || '',
+      serialNumber: '',
+      warranty: item.defaultWarranty || '',
+      hsnCode: item.hsnCode || '8536',
+      quantity: 1,
+      unit: item.unit || 'PCS',
+      rate: voucherType === 'sales' ? parseFloat(item.sellingPrice) || 0 : parseFloat(item.purchasePrice) || 0,
+      isTaxInclusive: taxMode === 'inclusive',
+      discountPercent: 0,
+      gstRate: isTaxExemptSupply ? 0 : parseFloat(item.gstRate) || 0,
+    };
+
+    // If the user has an untouched blank row, populate it instead of leaving a blank entry
+    const emptyIdx = items.findIndex((row) => !row.itemId && !row.itemName?.trim());
+    if (emptyIdx !== -1) {
+      const updated = [...items];
+      updated[emptyIdx] = newRow;
+      setItems(updated);
+    } else {
+      setItems([...items, newRow]);
+    }
   };
 
   const handleTaxModeChange = (newMode: 'exclusive' | 'inclusive') => {
@@ -1126,8 +1167,8 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({
               type="text"
               placeholder={
                 isSales
-                  ? 'Search sales by invoice #, customer, GSTIN...'
-                  : 'Search bills by bill #, supplier, GSTIN...'
+                  ? 'Search sales by invoice #, customer, GSTIN, product...'
+                  : 'Search bills by bill #, supplier, GSTIN, product...'
               }
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -2100,14 +2141,24 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({
                       <span>HSN Auto-Suggestions Active</span>
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={addItemRow}
-                    className="text-xs font-medium text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 px-2.5 py-1 rounded-lg transition self-start sm:self-auto"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Item</span>
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto w-full sm:w-auto">
+                    <ProductSearchSelector
+                      mode="quick-add"
+                      inventory={inventory}
+                      voucherType={voucherType}
+                      onSelectProduct={handleQuickAddProduct}
+                      placeholder="Quick search & add product..."
+                      className="flex-1 sm:flex-initial"
+                    />
+                    <button
+                      type="button"
+                      onClick={addItemRow}
+                      className="text-xs font-medium text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 px-2.5 py-1.5 rounded-lg transition shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Item</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
@@ -2121,20 +2172,26 @@ export const InvoiceView: React.FC<InvoiceViewProps> = ({
                         className="p-3 bg-slate-950 rounded-xl border border-slate-800/90 text-xs space-y-2"
                       >
                         <div className="grid grid-cols-12 gap-2 items-start">
-                          {/* Item Select & Name */}
-                          <div className="col-span-12 sm:col-span-4">
-                            <select
-                              value={it.itemId || ''}
-                              onChange={(e) => handleItemSelect(idx, e.target.value)}
-                              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white mb-1.5 focus:outline-none focus:border-slate-700"
-                            >
-                              <option value="">-- Choose Stock Item or Type Custom --</option>
-                              {inventory.map((inv) => (
-                                <option key={inv.id} value={inv.id}>
-                                  {inv.name} (Stock: {inv.currentStock} {inv.unit})
-                                </option>
-                              ))}
-                            </select>
+                          {/* Item Search & Name */}
+                          <div className="col-span-12 sm:col-span-4 space-y-1.5">
+                            <ProductSearchSelector
+                              mode="row"
+                              inventory={inventory}
+                              voucherType={voucherType}
+                              selectedItemId={it.itemId || ''}
+                              onSelectProduct={(invItem) => handleItemSelect(idx, String(invItem.id))}
+                              onClear={() => handleItemSelect(idx, '')}
+                              onUseCustomName={(customName) => {
+                                const updated = [...items];
+                                updated[idx] = {
+                                  ...updated[idx],
+                                  itemId: undefined,
+                                  itemName: customName,
+                                };
+                                setItems(updated);
+                              }}
+                              placeholder="Search product by name, SKU, HSN..."
+                            />
                             <input
                               type="text"
                               placeholder="Item Description / Specification"

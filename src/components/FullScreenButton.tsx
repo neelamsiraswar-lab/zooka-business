@@ -10,6 +10,10 @@ interface FullScreenButtonProps {
   className?: string;
   /** Optional title override */
   title?: string;
+  /** Optional controlled fullscreen state */
+  isFullScreen?: boolean;
+  /** Optional controlled toggle handler */
+  onToggle?: () => void;
 }
 
 /**
@@ -20,8 +24,11 @@ export const FullScreenButton: React.FC<FullScreenButtonProps> = ({
   showLabel = false,
   className = '',
   title,
+  isFullScreen: controlledIsFullScreen,
+  onToggle,
 }) => {
-  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [internalIsFullScreen, setInternalIsFullScreen] = useState(false);
+  const isFullScreen = controlledIsFullScreen ?? internalIsFullScreen;
   const btnRef = useRef<HTMLButtonElement>(null);
   const targetBoxRef = useRef<HTMLElement | null>(null);
   const backdropRef = useRef<HTMLElement | null>(null);
@@ -84,7 +91,7 @@ export const FullScreenButton: React.FC<FullScreenButtonProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!isFullScreen) return;
+    if (!isFullScreen || controlledIsFullScreen !== undefined) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         const target = targetBoxRef.current;
@@ -93,17 +100,21 @@ export const FullScreenButton: React.FC<FullScreenButtonProps> = ({
           const anyModal = document.querySelector('.fixed.inset-0');
           if (!anyModal) {
             target.classList.remove('fs-component-expanded');
-            setIsFullScreen(false);
+            setInternalIsFullScreen(false);
           }
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullScreen]);
+  }, [isFullScreen, controlledIsFullScreen]);
 
   const handleToggle = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
+    if (onToggle) {
+      onToggle();
+      return;
+    }
     const btn = btnRef.current;
     if (!btn) return;
 
@@ -113,8 +124,8 @@ export const FullScreenButton: React.FC<FullScreenButtonProps> = ({
     targetBoxRef.current = targetBox;
     backdropRef.current = backdrop;
 
-    const nextState = !isFullScreen;
-    setIsFullScreen(nextState);
+    const nextState = !internalIsFullScreen;
+    setInternalIsFullScreen(nextState);
 
     if (isModal) {
       if (nextState) {
@@ -176,142 +187,171 @@ const MINIMIZE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height=
  */
 export const UniversalFullScreenEnhancer: React.FC = () => {
   useEffect(() => {
+    let isEnhancing = false;
+    let observer: MutationObserver | null = null;
+
+    // Return true only if `el` belongs directly to `scope` and not to a nested modal overlay inside `scope`
+    const belongsToScope = (el: Element, scope: HTMLElement): boolean => {
+      const closestModal = el.closest('div.fixed.inset-0');
+      if (scope.matches('div.fixed.inset-0')) {
+        return closestModal === scope;
+      }
+      return closestModal === null;
+    };
+
     const enhanceDom = () => {
-      // 0. Deduplicate: if any container or modal has a React-rendered [data-fs-react="true"] button,
-      // remove any lingering DOM-injected buttons/bars inside that same container/modal.
-      const allScopes = document.querySelectorAll<HTMLElement>(
-        'main > div, [data-fs-container], div.fixed.inset-0'
-      );
-      allScopes.forEach((scope) => {
-        const hasReactBtn = scope.querySelector('[data-fs-react="true"]');
-        if (hasReactBtn) {
-          scope
-            .querySelectorAll('[data-fs-injected-bar="true"], [data-fs-injected="true"]')
-            .forEach((el) => el.remove());
-        } else {
-          // Ensure at most one injected button exists per scope
-          const injectedBtns = scope.querySelectorAll('[data-fs-injected="true"]');
-          if (injectedBtns.length > 1) {
+      if (isEnhancing) return;
+      isEnhancing = true;
+      try {
+        // 0. Deduplicate within each scope without crossing into nested modal overlays
+        const allScopes = document.querySelectorAll<HTMLElement>(
+          'main > div, [data-fs-container], div.fixed.inset-0'
+        );
+        allScopes.forEach((scope) => {
+          const reactBtns = Array.from(scope.querySelectorAll('[data-fs-react="true"]')).filter((el) =>
+            belongsToScope(el, scope)
+          );
+          const injectedBtns = Array.from(scope.querySelectorAll('[data-fs-injected="true"]')).filter((el) =>
+            belongsToScope(el, scope)
+          );
+
+          if (reactBtns.length > 0) {
+            injectedBtns.forEach((el) => {
+              const parentBar = el.closest('[data-fs-injected-bar="true"]');
+              if (parentBar && belongsToScope(parentBar, scope)) parentBar.remove();
+              else el.remove();
+            });
+          } else if (injectedBtns.length > 1) {
             injectedBtns.forEach((el, idx) => {
               if (idx > 0) {
                 const parentBar = el.closest('[data-fs-injected-bar="true"]');
-                if (parentBar) parentBar.remove();
+                if (parentBar && belongsToScope(parentBar, scope)) parentBar.remove();
                 else el.remove();
               }
             });
           }
-        }
-      });
-
-      // 1. Check all fixed modal/popup overlays that don't have a React FullScreenButton
-      const modalOverlays = document.querySelectorAll<HTMLElement>('div.fixed.inset-0');
-      modalOverlays.forEach((backdrop) => {
-        if (backdrop.children.length === 0) return;
-        if (backdrop.tagName !== 'DIV') return;
-        const dialogBox = backdrop.firstElementChild as HTMLElement | null;
-        if (!dialogBox || dialogBox.tagName !== 'DIV') return;
-        if (dialogBox.children.length === 0 && !dialogBox.textContent?.trim()) return;
-        if (dialogBox.querySelector('.animate-shimmer')) return;
-
-        // Skip if already has any full screen toggle button inside this backdrop or dialogBox
-        if (backdrop.querySelector('[data-fs-toggle="true"]')) return;
-
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.setAttribute('data-fs-toggle', 'true');
-        btn.setAttribute('data-fs-injected', 'true');
-        btn.title = 'Full Screen View';
-        btn.setAttribute('aria-label', 'Full Screen View');
-        btn.className =
-          'inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer shrink-0 print:hidden border bg-slate-800/90 hover:bg-slate-700 text-slate-200 hover:text-white border-slate-700 shadow-sm';
-        btn.innerHTML = `${MAXIMIZE_SVG}<span class="hidden sm:inline">Full Screen</span>`;
-
-        const updateModalBtnUI = (expanded: boolean) => {
-          btn.title = expanded ? 'Exit Full Screen View' : 'Full Screen View';
-          btn.className = `inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer shrink-0 print:hidden border ${
-            expanded
-              ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 hover:bg-teal-500/30 shadow-sm'
-              : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 hover:text-white border-slate-700 shadow-sm'
-          }`;
-          btn.innerHTML = `${expanded ? MINIMIZE_SVG : MAXIMIZE_SVG}<span class="hidden sm:inline">${
-            expanded ? 'Exit Full Screen' : 'Full Screen'
-          }</span>`;
-        };
-
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const isExpanded = dialogBox.classList.toggle('fs-modal-expanded');
-          backdrop.classList.toggle('fs-backdrop-expanded', isExpanded);
-          updateModalBtnUI(isExpanded);
         });
 
-        const headerBar = dialogBox.firstElementChild as HTMLElement | null;
-        if (headerBar && headerBar.classList.contains('justify-between')) {
-          const lastChild = headerBar.lastElementChild as HTMLElement | null;
-          if (lastChild && lastChild.tagName === 'DIV') {
-            lastChild.insertBefore(btn, lastChild.firstChild);
-            return;
+        // 1. Check all fixed modal/popup overlays that don't have a FullScreenButton of their own
+        const modalOverlays = document.querySelectorAll<HTMLElement>('div.fixed.inset-0');
+        modalOverlays.forEach((backdrop) => {
+          if (backdrop.children.length === 0) return;
+          if (backdrop.tagName !== 'DIV') return;
+          const dialogBox = backdrop.firstElementChild as HTMLElement | null;
+          if (!dialogBox || dialogBox.tagName !== 'DIV') return;
+          if (dialogBox.children.length === 0 && !dialogBox.textContent?.trim()) return;
+          if (dialogBox.querySelector('.animate-shimmer')) return;
+
+          // Skip if this modal already has its own full screen toggle button
+          const hasOwnToggle = Array.from(backdrop.querySelectorAll('[data-fs-toggle="true"]')).some((el) =>
+            belongsToScope(el, backdrop)
+          );
+          if (hasOwnToggle) return;
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute('data-fs-toggle', 'true');
+          btn.setAttribute('data-fs-injected', 'true');
+          btn.title = 'Full Screen View';
+          btn.setAttribute('aria-label', 'Full Screen View');
+          btn.className =
+            'inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer shrink-0 print:hidden border bg-slate-800/90 hover:bg-slate-700 text-slate-200 hover:text-white border-slate-700 shadow-sm';
+          btn.innerHTML = `${MAXIMIZE_SVG}<span class="hidden sm:inline">Full Screen</span>`;
+
+          const updateModalBtnUI = (expanded: boolean) => {
+            btn.title = expanded ? 'Exit Full Screen View' : 'Full Screen View';
+            btn.className = `inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer shrink-0 print:hidden border ${
+              expanded
+                ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 hover:bg-teal-500/30 shadow-sm'
+                : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 hover:text-white border-slate-700 shadow-sm'
+            }`;
+            btn.innerHTML = `${expanded ? MINIMIZE_SVG : MAXIMIZE_SVG}<span class="hidden sm:inline">${
+              expanded ? 'Exit Full Screen' : 'Full Screen'
+            }</span>`;
+          };
+
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isExpanded = dialogBox.classList.toggle('fs-modal-expanded');
+            backdrop.classList.toggle('fs-backdrop-expanded', isExpanded);
+            updateModalBtnUI(isExpanded);
+          });
+
+          const headerBar = dialogBox.firstElementChild as HTMLElement | null;
+          if (headerBar && headerBar.classList.contains('justify-between')) {
+            const lastChild = headerBar.lastElementChild as HTMLElement | null;
+            if (lastChild && lastChild.tagName === 'DIV') {
+              lastChild.insertBefore(btn, lastChild.firstChild);
+              return;
+            }
           }
-        }
 
-        const bar = document.createElement('div');
-        bar.setAttribute('data-fs-injected-bar', 'true');
-        bar.className = 'flex items-center justify-end px-4 pt-3 pb-1 shrink-0 print:hidden';
-        bar.appendChild(btn);
-        dialogBox.insertBefore(bar, dialogBox.firstChild);
-      });
-
-      // 2. Only enhance explicit [data-fs-container] elements that do not have a FullScreenButton
-      const explicitContainers = document.querySelectorAll<HTMLElement>('[data-fs-container]');
-      explicitContainers.forEach((container) => {
-        if (container.querySelector('[data-fs-toggle="true"]')) return;
-        if (container.querySelector('.animate-shimmer')) return;
-        if (container.children.length === 0) return;
-
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.setAttribute('data-fs-toggle', 'true');
-        btn.setAttribute('data-fs-injected', 'true');
-        btn.title = 'Full Screen View';
-        btn.setAttribute('aria-label', 'Full Screen View');
-        btn.className =
-          'inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer shrink-0 print:hidden border bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-700/80';
-        btn.innerHTML = `${MAXIMIZE_SVG}<span class="hidden sm:inline">Full Screen</span>`;
-
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const isExpanded = container.classList.toggle('fs-component-expanded');
-          btn.title = isExpanded ? 'Exit Full Screen View' : 'Full Screen View';
-          btn.className = `inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer shrink-0 print:hidden border ${
-            isExpanded
-              ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 hover:bg-teal-500/30 shadow-sm'
-              : 'bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-700/80'
-          }`;
-          btn.innerHTML = `${isExpanded ? MINIMIZE_SVG : MAXIMIZE_SVG}<span class="hidden sm:inline">${
-            isExpanded ? 'Exit Full Screen' : 'Full Screen'
-          }</span>`;
+          const bar = document.createElement('div');
+          bar.setAttribute('data-fs-injected-bar', 'true');
+          bar.className = 'flex items-center justify-end px-4 pt-3 pb-1 shrink-0 print:hidden';
+          bar.appendChild(btn);
+          dialogBox.insertBefore(bar, dialogBox.firstChild);
         });
 
-        const firstHeader = container.firstElementChild as HTMLElement | null;
-        if (firstHeader && firstHeader.classList.contains('justify-between')) {
-          const rightGroup = firstHeader.lastElementChild as HTMLElement | null;
-          if (rightGroup && rightGroup.tagName === 'DIV') {
-            rightGroup.appendChild(btn);
-            return;
-          }
-        }
+        // 2. Only enhance explicit [data-fs-container] elements that do not have a FullScreenButton
+        const explicitContainers = document.querySelectorAll<HTMLElement>('[data-fs-container]');
+        explicitContainers.forEach((container) => {
+          const hasOwnToggle = Array.from(container.querySelectorAll('[data-fs-toggle="true"]')).some((el) =>
+            belongsToScope(el, container)
+          );
+          if (hasOwnToggle) return;
+          if (container.querySelector('.animate-shimmer')) return;
+          if (container.children.length === 0) return;
 
-        const bar = document.createElement('div');
-        bar.setAttribute('data-fs-injected-bar', 'true');
-        bar.className = 'flex items-center justify-end pb-2 print:hidden';
-        bar.appendChild(btn);
-        container.insertBefore(bar, container.firstChild);
-      });
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute('data-fs-toggle', 'true');
+          btn.setAttribute('data-fs-injected', 'true');
+          btn.title = 'Full Screen View';
+          btn.setAttribute('aria-label', 'Full Screen View');
+          btn.className =
+            'inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer shrink-0 print:hidden border bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-700/80';
+          btn.innerHTML = `${MAXIMIZE_SVG}<span class="hidden sm:inline">Full Screen</span>`;
+
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isExpanded = container.classList.toggle('fs-component-expanded');
+            btn.title = isExpanded ? 'Exit Full Screen View' : 'Full Screen View';
+            btn.className = `inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer shrink-0 print:hidden border ${
+              isExpanded
+                ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 hover:bg-teal-500/30 shadow-sm'
+                : 'bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-700/80'
+            }`;
+            btn.innerHTML = `${isExpanded ? MINIMIZE_SVG : MAXIMIZE_SVG}<span class="hidden sm:inline">${
+              isExpanded ? 'Exit Full Screen' : 'Full Screen'
+            }</span>`;
+          });
+
+          const firstHeader = container.firstElementChild as HTMLElement | null;
+          if (firstHeader && firstHeader.classList.contains('justify-between')) {
+            const rightGroup = firstHeader.lastElementChild as HTMLElement | null;
+            if (rightGroup && rightGroup.tagName === 'DIV') {
+              rightGroup.appendChild(btn);
+              return;
+            }
+          }
+
+          const bar = document.createElement('div');
+          bar.setAttribute('data-fs-injected-bar', 'true');
+          bar.className = 'flex items-center justify-end pb-2 print:hidden';
+          bar.appendChild(btn);
+          container.insertBefore(bar, container.firstChild);
+        });
+      } finally {
+        // Discard mutations caused by our own DOM enhancements to prevent feedback loops
+        observer?.takeRecords();
+        isEnhancing = false;
+      }
     };
 
     enhanceDom();
 
-    const observer = new MutationObserver(() => {
+    observer = new MutationObserver(() => {
       enhanceDom();
     });
 
@@ -320,7 +360,10 @@ export const UniversalFullScreenEnhancer: React.FC = () => {
       subtree: true,
     });
 
-    return () => observer.disconnect();
+    return () => {
+      observer?.disconnect();
+      observer = null;
+    };
   }, []);
 
   return null;

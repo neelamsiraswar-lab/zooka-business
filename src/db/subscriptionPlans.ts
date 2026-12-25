@@ -68,74 +68,119 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
   throw new Error(JSON.stringify(errInfo));
 }
 
+let _plansFetchPromise: Promise<PlanTierConfig[]> | null = null;
+let _hasAttemptedDefaultPlanSeed = false;
+
 export async function getAllSubscriptionPlans(): Promise<PlanTierConfig[]> {
-  const path = COLLECTIONS.SUBSCRIPTION_PLANS;
-  try {
-    const plansRef = db.collection(path);
-    let snap: any = null;
+  if (_plansFetchPromise) {
+    return _plansFetchPromise;
+  }
+
+  _plansFetchPromise = (async () => {
+    const path = COLLECTIONS.SUBSCRIPTION_PLANS;
     try {
-      snap = await plansRef.get();
-    } catch (readErr) {
-      console.warn('Could not read subscription plans from Firestore, falling back to built-in defaults:', readErr);
-      return DEFAULT_BUILTIN_PLANS;
-    }
+      const plansRef = db.collection(path);
+      let snap: any = null;
+      try {
+        snap = await Promise.race([
+          plansRef.get(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Subscription plans fetch timed out')), 10000)
+          ),
+        ]);
+      } catch (readErr) {
+        console.warn('Could not read subscription plans from Firestore, falling back to built-in defaults:', readErr);
+        return DEFAULT_BUILTIN_PLANS;
+      }
 
-    const plans: PlanTierConfig[] = [];
-    if (snap && snap.docs) {
-      snap.docs.forEach((d: any) => {
-        const data = d.data();
-        const defaultDef = DEFAULT_BUILTIN_PLANS.find((p) => p.id === d.id);
-        plans.push({
-          ...(defaultDef || {}),
-          ...data,
-          id: d.id,
-          order: data.order !== undefined && data.order !== null ? Number(data.order) : (defaultDef?.order ?? 999),
-          features: data.features && data.features.length > 0 ? data.features : (defaultDef?.features || []),
-          color: data.color || defaultDef?.color || PLAN_COLOR_PRESETS.indigo,
+      const plans: PlanTierConfig[] = [];
+      if (snap && snap.docs) {
+        snap.docs.forEach((d: any) => {
+          const data = d.data() || {};
+          const defaultDef = DEFAULT_BUILTIN_PLANS.find((p) => p.id === d.id);
+          const monthlyPrice = Number(data.monthlyPrice ?? defaultDef?.monthlyPrice ?? 0) || 0;
+          const annualPrice = Number(data.annualPrice ?? defaultDef?.annualPrice ?? Math.round(monthlyPrice * 12)) || 0;
+          const monthlyEquivalentAnnual =
+            data.monthlyEquivalentAnnual !== undefined && data.monthlyEquivalentAnnual !== null && !isNaN(Number(data.monthlyEquivalentAnnual))
+              ? Number(data.monthlyEquivalentAnnual)
+              : Math.round(annualPrice / 12);
+
+          plans.push({
+            ...(defaultDef || {}),
+            ...data,
+            id: d.id,
+            name: data.name || defaultDef?.name || d.id,
+            tagline: data.tagline || defaultDef?.tagline || '',
+            status: data.status || 'active',
+            monthlyPrice,
+            annualPrice,
+            monthlyEquivalentAnnual,
+            maxUsers: data.maxUsers !== undefined ? Number(data.maxUsers) : (defaultDef?.maxUsers ?? -1),
+            maxInvoicesPerMonth:
+              data.maxInvoicesPerMonth !== undefined ? Number(data.maxInvoicesPerMonth) : (defaultDef?.maxInvoicesPerMonth ?? -1),
+            maxLedgers: data.maxLedgers !== undefined ? Number(data.maxLedgers) : (defaultDef?.maxLedgers ?? -1),
+            maxBranches: data.maxBranches !== undefined ? Number(data.maxBranches) : (defaultDef?.maxBranches ?? 1),
+            order: data.order !== undefined && data.order !== null && !isNaN(Number(data.order))
+              ? Number(data.order)
+              : (defaultDef?.order ?? 999),
+            features: Array.isArray(data.features) && data.features.length > 0 ? data.features : (defaultDef?.features || []),
+            color: data.color || defaultDef?.color || PLAN_COLOR_PRESETS.indigo,
+          });
         });
-      });
-    }
+      }
 
-    // Ensure all default built-in plans are present in the returned list
-    const isSuperAdminUser = auth?.currentUser?.email?.toLowerCase().trim() === 'nawarkuldeep@gmail.com';
-    for (const def of DEFAULT_BUILTIN_PLANS) {
-      if (!plans.some((p) => p.id === def.id)) {
-        const planWithMeta: PlanTierConfig = {
-          ...def,
-          isBuiltIn: true,
-          status: 'active',
-          order: def.order || 1,
-          createdAt: def.createdAt || new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
+      // Ensure all default built-in plans are present in the returned list
+      const isSuperAdminUser = auth?.currentUser?.email?.toLowerCase().trim() === 'nawarkuldeep@gmail.com';
+      const missingDefaults: PlanTierConfig[] = [];
 
-        // Only persist to Firestore if the current user has Super Admin write permissions
-        if (isSuperAdminUser) {
+      for (const def of DEFAULT_BUILTIN_PLANS) {
+        if (!plans.some((p) => p.id === def.id)) {
+          const planWithMeta: PlanTierConfig = {
+            ...def,
+            isBuiltIn: true,
+            status: 'active',
+            order: def.order || 1,
+            createdAt: def.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          missingDefaults.push(planWithMeta);
+          plans.push(planWithMeta);
+        }
+      }
+
+      // Only attempt background seeding at most once per page load (never loop)
+      if (isSuperAdminUser && missingDefaults.length > 0 && !_hasAttemptedDefaultPlanSeed) {
+        _hasAttemptedDefaultPlanSeed = true;
+        for (const planWithMeta of missingDefaults) {
           try {
-            const docRef = db.collection(path).doc(def.id);
+            const docRef = db.collection(path).doc(planWithMeta.id);
             await docRef.set(planWithMeta, { merge: true });
           } catch (seedErr) {
-            console.warn(`Background seeding for plan ${def.id} skipped:`, seedErr);
+            console.warn(`Background seeding for plan ${planWithMeta.id} skipped:`, seedErr);
           }
         }
-        plans.push(planWithMeta);
       }
+
+      // Sort deterministically by explicit display order, fallback to monthly price
+      plans.sort((a, b) => {
+        const orderA = a.order !== undefined && a.order !== null ? a.order : 999;
+        const orderB = b.order !== undefined && b.order !== null ? b.order : 999;
+        if (orderA !== orderB) return orderA - orderB;
+        return (a.monthlyPrice || 0) - (b.monthlyPrice || 0);
+      });
+
+      // Cache only — DO NOT dispatch 'subscription_plans_updated' on reads to avoid infinite reload loops
+      setCachedSubscriptionPlans(plans);
+      return plans;
+    } catch (err) {
+      console.warn('getAllSubscriptionPlans encountered an error, using defaults:', err);
+      return DEFAULT_BUILTIN_PLANS;
+    } finally {
+      _plansFetchPromise = null;
     }
+  })();
 
-    // Sort deterministically by explicit display order, fallback to monthly price
-    plans.sort((a, b) => {
-      const orderA = a.order !== undefined && a.order !== null ? a.order : 999;
-      const orderB = b.order !== undefined && b.order !== null ? b.order : 999;
-      if (orderA !== orderB) return orderA - orderB;
-      return (a.monthlyPrice || 0) - (b.monthlyPrice || 0);
-    });
-
-    dispatchPlansUpdated(plans);
-    return plans;
-  } catch (err) {
-    console.warn('getAllSubscriptionPlans encountered an error, using defaults:', err);
-    return DEFAULT_BUILTIN_PLANS;
-  }
+  return _plansFetchPromise;
 }
 
 export async function createSubscriptionPlan(
@@ -221,8 +266,8 @@ export async function createSubscriptionPlan(
       console.warn('Failed to log activity:', e);
     }
 
-    // Refresh and broadcast all plans
-    getAllSubscriptionPlans().catch(console.warn);
+    // Refresh cache and broadcast updated plans once after mutation
+    getAllSubscriptionPlans().then(dispatchPlansUpdated).catch(console.warn);
 
     return newPlan;
   } catch (err) {
@@ -321,8 +366,8 @@ export async function updateSubscriptionPlan(
       console.warn('Failed to log activity:', e);
     }
 
-    // Refresh and broadcast all plans
-    getAllSubscriptionPlans().catch(console.warn);
+    // Refresh cache and broadcast updated plans once after mutation
+    getAllSubscriptionPlans().then(dispatchPlansUpdated).catch(console.warn);
 
     return cleanUpdates;
   } catch (err) {
@@ -381,8 +426,8 @@ export async function deleteSubscriptionPlan(
       console.warn('Failed to log activity:', e);
     }
 
-    // Refresh and broadcast all plans
-    getAllSubscriptionPlans().catch(console.warn);
+    // Refresh cache and broadcast updated plans once after mutation
+    getAllSubscriptionPlans().then(dispatchPlansUpdated).catch(console.warn);
 
     return true;
   } catch (err) {
@@ -429,7 +474,9 @@ export async function reorderSubscriptionPlans(
       console.warn('Failed to log activity:', e);
     }
 
-    return await getAllSubscriptionPlans();
+    const refreshed = await getAllSubscriptionPlans();
+    dispatchPlansUpdated(refreshed);
+    return refreshed;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
     throw err;

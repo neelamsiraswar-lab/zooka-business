@@ -56,7 +56,7 @@ export const ProratedUpgradeModal: React.FC<ProratedUpgradeModalProps> = ({
   useEffect(() => {
     if (availablePlans && availablePlans.length > 0) {
       setPlansList(availablePlans);
-    } else {
+    } else if (isOpen) {
       getAllSubscriptionPlans()
         .then((res) => {
           if (res && res.length > 0) setPlansList(res);
@@ -64,10 +64,11 @@ export const ProratedUpgradeModal: React.FC<ProratedUpgradeModalProps> = ({
         .catch(console.warn);
     }
 
-    const handlePlansUpdated = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail) && e.detail.length > 0) {
-        setPlansList(e.detail);
-      } else {
+    const handlePlansUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        setPlansList(detail);
+      } else if (isOpen) {
         getAllSubscriptionPlans()
           .then((res) => {
             if (res && res.length > 0) setPlansList(res);
@@ -76,9 +77,9 @@ export const ProratedUpgradeModal: React.FC<ProratedUpgradeModalProps> = ({
       }
     };
 
-    window.addEventListener('subscription_plans_updated', handlePlansUpdated);
+    window.addEventListener('subscription_plans_updated', handlePlansUpdated as EventListener);
     return () => {
-      window.removeEventListener('subscription_plans_updated', handlePlansUpdated);
+      window.removeEventListener('subscription_plans_updated', handlePlansUpdated as EventListener);
     };
   }, [availablePlans, isOpen]);
 

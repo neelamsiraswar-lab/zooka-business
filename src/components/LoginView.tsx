@@ -162,9 +162,19 @@ export const LoginView: React.FC = () => {
 
   useEffect(() => {
     loadPlans();
-    const handlePlansUpdate = () => loadPlans();
-    window.addEventListener('subscription_plans_updated', handlePlansUpdate);
-    return () => window.removeEventListener('subscription_plans_updated', handlePlansUpdate);
+    const handlePlansUpdate = (e?: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        const activeOnly = detail.filter((p: PlanTierConfig) => p.status !== 'archived');
+        const listToUse = activeOnly.length > 0 ? activeOnly : detail;
+        setAvailablePlans(listToUse);
+        setPlansLoading(false);
+        return;
+      }
+      loadPlans();
+    };
+    window.addEventListener('subscription_plans_updated', handlePlansUpdate as EventListener);
+    return () => window.removeEventListener('subscription_plans_updated', handlePlansUpdate as EventListener);
   }, []);
 
   const [pillars, setPillars] = useState<ArchitecturalPillar[]>([]);
@@ -1337,24 +1347,24 @@ export const LoginView: React.FC = () => {
                         <>
                           <div className="text-2xl sm:text-3xl font-extrabold text-white font-mono flex items-baseline gap-1">
                             <span className={isPopular ? 'text-emerald-400' : 'text-white'}>
-                              ₹{plan.monthlyEquivalentAnnual.toLocaleString('en-IN')}
+                              ₹{(plan.monthlyEquivalentAnnual ?? Math.round((plan.annualPrice || 0) / 12)).toLocaleString('en-IN')}
                             </span>
                             <span className="text-xs font-normal text-slate-400">/mo</span>
                           </div>
                           <div className={`text-[11px] mt-0.5 ${isPopular ? 'text-emerald-400/90' : 'text-slate-400'}`}>
-                            Billed annually (₹{plan.annualPrice.toLocaleString('en-IN')}/yr • 10 mos calc)
+                            Billed annually (₹{(plan.annualPrice || 0).toLocaleString('en-IN')}/yr • 10 mos calc)
                           </div>
                         </>
                       ) : (
                         <>
                           <div className="text-2xl sm:text-3xl font-extrabold text-white font-mono flex items-baseline gap-1">
                             <span className={isPopular ? 'text-emerald-400' : 'text-white'}>
-                              ₹{plan.monthlyPrice.toLocaleString('en-IN')}
+                              ₹{(plan.monthlyPrice || 0).toLocaleString('en-IN')}
                             </span>
                             <span className="text-xs font-normal text-slate-400">/mo</span>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            Billed monthly (₹{(plan.monthlyPrice * 12).toLocaleString('en-IN')}/yr)
+                            Billed monthly (₹{((plan.monthlyPrice || 0) * 12).toLocaleString('en-IN')}/yr)
                           </div>
                         </>
                       )}
@@ -1368,13 +1378,13 @@ export const LoginView: React.FC = () => {
                       </li>
                       <li className="flex items-center gap-2">
                         <CheckCircle2 className={`w-4 h-4 shrink-0 ${isPopular ? 'text-emerald-400' : 'text-slate-400'}`} />
-                        <span>{plan.maxInvoicesPerMonth === -1 ? 'Unlimited GST Invoices & Bills' : `${plan.maxInvoicesPerMonth.toLocaleString('en-IN')} Invoices / month`}</span>
+                        <span>{plan.maxInvoicesPerMonth === -1 ? 'Unlimited GST Invoices & Bills' : `${(plan.maxInvoicesPerMonth || 0).toLocaleString('en-IN')} Invoices / month`}</span>
                       </li>
                       <li className="flex items-center gap-2">
                         <CheckCircle2 className={`w-4 h-4 shrink-0 ${isPopular ? 'text-emerald-400' : 'text-slate-400'}`} />
                         <span>{plan.maxBranches === -1 ? 'Unlimited Multi-Branch Locations' : `${plan.maxBranches} Branch Location${plan.maxBranches > 1 ? 's' : ''}`}</span>
                       </li>
-                      {plan.features.slice(0, 3).map((feat, idx) => (
+                      {(plan.features || []).slice(0, 3).map((feat, idx) => (
                         <li key={idx} className="flex items-center gap-2">
                           <CheckCircle2 className={`w-4 h-4 shrink-0 ${isPopular ? 'text-emerald-400' : 'text-slate-400'}`} />
                           <span className="line-clamp-1">{feat}</span>

@@ -93,7 +93,12 @@ export async function getAllSubscriptionChangeRequests(
 ): Promise<SubscriptionChangeRequest[]> {
   const path = COLLECTIONS.SUBSCRIPTION_CHANGE_REQUESTS;
   try {
-    const snap = await db.collection(path).get();
+    const snap = await Promise.race([
+      db.collection(path).get(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Request timed out loading subscription requests.')), 10000)
+      ),
+    ]);
     if (!snap || snap.empty) return [];
 
     let list: SubscriptionChangeRequest[] = snap.docs.map((d: any) => ({
@@ -105,7 +110,9 @@ export async function getAllSubscriptionChangeRequests(
       list = list.filter((req) => req.workspaceId === workspaceId);
     }
 
-    return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return list.sort(
+      (a, b) => (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0)
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
     return [];
